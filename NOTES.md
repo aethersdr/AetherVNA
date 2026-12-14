@@ -99,6 +99,13 @@ own probe firmware, and the licensed parts of the open NanoVNA V2 firmware.
   applied" + `[CAL]`. Gotcha fixed: `calwiz load` was ambiguous (LOAD standard vs
   SD load) -> SD load is now `calwiz recall`. (Test cals were bogus same-load-3x
   and were deleted from the card afterward.)
+- **Stage 31 (Coax Z0, two-step), 2026-12-14:** `MODE_COAXZ` in `fw/ui.c` — far-end
+  OPEN then SHORT, Z0 = sqrt(Zopen * Zshort), averaged as sqrt(|Zoc||Zsc|) over 16
+  samples across the sweep (small `coaxz_zo[16]` buffer, no 2x full-sweep arrays).
+  `coaxz [open|short|reset]` verb; sixth item of the ANALYZER menu. Bench-proven
+  computation: the ~50 ohm load as both open and short gave **Z0 49.8 ohm** (= sqrt
+  50x50); a real two-step needs a cable with an open/short far end. VF-from-length
+  is a possible refinement (needs the delay, which MS_CABLE already computes).
 
 ## Hardware (public sources)
 

@@ -76,7 +76,8 @@ See [`NOTES.md`](NOTES.md) for decisions, sources, findings and recovery.
 | 28: Cable Check: far-end open/short, cable length at a chosen velocity factor, Z0 and one-way loss (reuses the MS_CABLE math), with a coax-type VF picker (the jog cycles it) and a "matched load or no cable" guard; `cablecheck`/`coax` console verbs | Done; path and UI checked on a LiteVNA 64 (a real-coax measurement is a bench step) |
 | 29: Guided calibration wizard: OPEN/SHORT/LOAD on port 1 with wrong-standard detection (relative phase/magnitude), then a reflection-only solve (new `cal_solve_osl`, no thru); calibrates the current sweep; `calwiz` console verb | Done; flow, detection and rendering bench-proven on a LiteVNA 64 (a full cal needs real OSL standards) |
 | 30: Per-range calibration store (SD): the wizard auto-saves each cal to an SD file keyed by a hash of the sweep range, and a workflow auto-loads the matching cal when it sets its sweep (OSL re-solve added to the SD and flash loaders); a `[CAL]` indicator and `calwiz save`/`recall` | Done; save→reset→auto-load round-trip bench-proven on a LiteVNA 64 with an SD card |
-| Later: more DipStick-style workflows (a dedicated two-step open+short Coax Z0, multi-band scan); open/short level check above 1 GHz, the near-integer MAX2871 states, validating the temperature correction | Planned |
+| 31: Coax Z0 (two-step): measure the cable far-end OPEN then SHORT; Z0 = sqrt(Zopen x Zshort), averaged across the sweep, no length or VF needed; `coaxz [open\|short\|reset]` console verb | Done; computation bench-proven on a LiteVNA 64 (Z0 49.8 ohm on a 50 ohm load; a real two-step needs a cable) |
+| Later: more DipStick-style workflows (multi-band scan, saved-results compare); chart polish; open/short level check above 1 GHz, the near-integer MAX2871 states, validating the temperature correction | Planned |
 
 ## Build and flash
 
@@ -107,6 +108,7 @@ commands follow NanoVNA-D so existing tools can drive it:
 | `tunemode [<MHz>]` | Tune Mode: one frequency live; prints SWR + best-seen, Z, \|Z\|, return loss, Z phase, Q and the series L/C |
 | `cablecheck`, `coax [list\|<type>\|vf <v>]` | Cable Check: far-end open/short, length (at the coax VF), Z0 and one-way loss, or a matched-load note; pick the coax VF |
 | `calwiz [open\|short\|load\|done\|reset\|save\|recall]` | guided OSL reflection calibration of the current sweep (wrong-standard detection); `save`/`recall` the per-range cal to/from SD |
+| `coaxz [open\|short\|reset]` | Coax Z0 by the two-step open/short method; prints Z0 (sqrt(Zopen x Zshort)) |
 | `flags` | per point: tuned frequency, reference level, ok/clip/lowref/range/missed (conversions lost in every recapture) |
 | `gain [auto\|0..3]`, `avg [auto\|n]`, `retune [0\|1]`, `bracket [0\|1]`, `settle`, `tsettle`, `power [0-3]`, `split [Hz]`, `tcxo [Hz]`, `time [YYYYMMDDhhmmss]` | measurement and clock settings |
 | `info`, `version`, `vbat`, `temp`, `jog`, `touch` | identity, state (with the capture timing revision and recaptures), battery, MCU temperature sensor (mV), inputs |

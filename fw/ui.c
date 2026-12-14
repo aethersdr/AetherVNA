@@ -171,7 +171,7 @@ static const char *const meas_name[MS_N] = { "off", "lc", "cable", "shuntlc", "s
 static uint8_t grid_values = 1, dot_grid, flipped;
 
 /* ---------- UI state ---------- */
-enum { MODE_MAIN, MODE_GRID, MODE_TCAL, MODE_TTEST, MODE_INFO, MODE_SAMPLES, MODE_ANTCHECK, MODE_TUNE, MODE_CABLE, MODE_CALWIZ };
+enum { MODE_MAIN, MODE_GRID, MODE_TCAL, MODE_TTEST, MODE_INFO, MODE_SAMPLES, MODE_ANTCHECK, MODE_TUNE, MODE_CABLE, MODE_CALWIZ, MODE_COAXZ };
 enum { D_LEGEND = 1, D_GRAPH = 2, D_READOUT = 4, D_STATUS = 8, D_MENU = 16, D_FULL = 32 };
 static uint8_t ui_on, have_data, boot_done, mode;
 static uint16_t dirty;
@@ -481,7 +481,7 @@ enum {
     A_NONE, A_BACK,
     /* submenus: A_SUB + menu id */
     A_SUB = 2, A_SUB_END = A_SUB + MN_N,
-    A_PAUSE = A_SUB_END, A_RECALL, A_MEASURE, A_SDCARD, A_ANTCHECK, A_TUNEMODE, A_CABLECHECK, A_CALWIZ,
+    A_PAUSE = A_SUB_END, A_RECALL, A_MEASURE, A_SDCARD, A_ANTCHECK, A_TUNEMODE, A_CABLECHECK, A_CALWIZ, A_COAXZ,
     A_TRACE0, A_TRACE3 = A_TRACE0 + 3, A_STORE0, A_STORE3 = A_STORE0 + 3,
     A_F0, A_FEND = A_F0 + F_N,                       /* set format (and channel by menu) */
     A_SM0 = A_FEND, A_SMEND = A_SM0 + 9,             /* Smith readout */
@@ -502,7 +502,7 @@ enum {
 #define SUB(m) (A_SUB + (m))
 static uint8_t menus[MN_N][MROWS] = {                /* MN_SDLOAD is filled from the card */
     [MN_HOME]    = { SUB(MN_WORK), SUB(MN_DISPLAY), SUB(MN_MARKER), SUB(MN_STIM), SUB(MN_CALMENU), SUB(MN_RECALL), SUB(MN_MEAS), SUB(MN_SD), SUB(MN_CONFIG), A_PAUSE },
-    [MN_WORK]    = { A_CALWIZ, A_ANTCHECK, A_TUNEMODE, A_CABLECHECK, A_BACK },
+    [MN_WORK]    = { A_CALWIZ, A_ANTCHECK, A_TUNEMODE, A_CABLECHECK, A_COAXZ, A_BACK },
     [MN_DISPLAY] = { SUB(MN_TRACE), SUB(MN_F11), SUB(MN_F21), A_CHANNEL, SUB(MN_SCALE), SUB(MN_TD), SUB(MN_AVG), A_PORTZ, A_BACK },
     [MN_TRACE]   = { A_TRACE0, A_TRACE0 + 1, A_TRACE0 + 2, A_TRACE0 + 3, A_STORE0, A_STORE0 + 1, A_STORE0 + 2, A_STORE0 + 3, A_BACK },
     [MN_F11]     = { A_F0 + F_LOGMAG, A_F0 + F_PHASE, A_F0 + F_DELAY, SUB(MN_S11SM), A_F0 + F_SWR, A_F0 + F_R, A_F0 + F_X, A_F0 + F_Z, SUB(MN_F11B), A_BACK },
@@ -586,6 +586,7 @@ static int item_label(int a, char *b)
     if (a == A_TUNEMODE) { put_s(p, "TUNE MODE"); return CK_NONE; }
     if (a == A_CABLECHECK) { put_s(p, "CABLE CHECK"); return CK_NONE; }
     if (a == A_CALWIZ) { put_s(p, "CALIBRATE"); return CK_NONE; }
+    if (a == A_COAXZ) { put_s(p, "COAX Z0"); return CK_NONE; }
     if (a >= A_SUB && a < A_SUB_END) { put_s(p, sub_n[a - A_SUB]); return CK_NONE; }
     if (a >= A_STORE0 && a <= A_STORE3) {
         int k = a - A_STORE0; p = put_s(p, "STORE "); *p++ = (char)('A' + k); *p = 0;
@@ -1080,6 +1081,37 @@ static int cable_matched(void)               /* little reflection: a matched loa
     return c_abs(point_g(0, 0)) < 0.2f && c_abs(point_g(n / 2, 0)) < 0.2f && c_abs(point_g(n - 1, 0)) < 0.2f;
 }
 
+/* ---------- Coax Z0 (two-step: far end OPEN, then SHORT) ----------
+ * Z0 = sqrt(Zopen * Zshort), no length or velocity factor needed; |Z0| is
+ * averaged over samples across the sweep. Mirrored by the `coaxz` console verb. */
+#define COAXZ_N 16
+enum { CZ_OPEN, CZ_SHORT, CZ_DONE };
+static uint8_t coaxz_step;
+static cpx coaxz_zo[COAXZ_N];                /* the open-step impedances */
+static float coaxz_z0;
+static int coaxz_idx(int k) { int n = sweep_cfg.points; return n > 1 ? k * (n - 1) / (COAXZ_N - 1) : 0; }
+static void coaxz_enter(void) { coaxz_step = CZ_OPEN; coaxz_z0 = 0; mode = MODE_COAXZ; sweep_running = 0; dirty |= D_FULL; }
+static void coaxz_do(void)                   /* measure the current step */
+{
+    uint8_t was = sweep_running; sweep_running = 0;
+    if (sweep_once() >= 0) have_data = 1;
+    sweep_running = was;
+    if (!have_data) return;
+    if (coaxz_step == CZ_OPEN) {
+        for (int k = 0; k < COAXZ_N; k++) coaxz_zo[k] = g_to_z(point_g(coaxz_idx(k), 0));
+        coaxz_step = CZ_SHORT;
+    } else if (coaxz_step == CZ_SHORT) {
+        float sum = 0; int cnt = 0;
+        for (int k = 0; k < COAXZ_N; k++) {
+            float mag = fsqrt(c_abs(coaxz_zo[k]) * c_abs(g_to_z(point_g(coaxz_idx(k), 0))));
+            if (mag > 1 && mag < 2000) { sum += mag; cnt++; }
+        }
+        coaxz_z0 = cnt ? sum / cnt : 0;
+        coaxz_step = CZ_DONE;
+    }
+    dirty |= D_FULL;
+}
+
 /* ---------- per-range calibration store (SD) ----------
  * A cal is valid only for the sweep it was taken on, so each cal is saved to an
  * SD file keyed by a hash of the range, and auto-loaded when a workflow sets a
@@ -1375,6 +1407,7 @@ static void act(int a)
     case A_TUNEMODE: menu_open = 0; tune_enter(); return;
     case A_CABLECHECK: menu_open = 0; cable_enter(); return;
     case A_CALWIZ: menu_open = 0; calwiz_enter(); return;
+    case A_COAXZ: menu_open = 0; coaxz_enter(); return;
     case A_VERSION: menu_open = 0; info_show(); return;
     case A_FLIP: flipped ^= 1; madctl ^= 0xC0; lcd_cmd(0x36, &madctl, 1); dirty |= D_FULL; return;
     }
@@ -1783,6 +1816,26 @@ static void draw_calwiz(int full)
     fline(12, H - 20, "hold right: measure   hold left: cancel", &font_s, C_DIM, W);
 }
 
+static void draw_coaxz(int full)
+{
+    char s[48], *p;
+    if (full) lcd_fill(0, 0, W, H, C_BG);
+    ftext(12, 8, "COAX Z0", &font_m, C_TEXT, C_BG, W);
+    fline(12, 34, "Z0 = sqrt(Z open x Z short); no length or VF needed", &font_s, C_DIM, W);
+    if (coaxz_step == CZ_OPEN) {
+        fline(12, 86, "Step 1: far end OPEN", &font_l, 0xFFE0, W);
+        fline(12, 150, "connect the coax, leave the far end open, then measure", &font_s, C_DIM, W);
+    } else if (coaxz_step == CZ_SHORT) {
+        fline(12, 86, "Step 2: far end SHORT", &font_l, 0xFFE0, W);
+        fline(12, 150, "now short the far end, then measure", &font_s, C_DIM, W);
+    } else {
+        p = put_s(s, "Z0 "); p = put_fx(p, coaxz_z0, 1); put_s(p, " " OHM);
+        fline(12, 86, s, &font_l, 0x07E0, W);
+        fline(12, 150, "hold right to start over (OPEN), or tap for charts", &font_s, C_DIM, W);
+    }
+    fline(12, H - 20, "hold right: measure   hold left: back", &font_s, C_DIM, W);
+}
+
 /* ---------- MEASURE modes ----------
  * Our own derivations from circuit models, on the calibrated data. Rl is
  * the termination the S21 modes assume (both ports); port Z for L/C match.
@@ -2092,6 +2145,7 @@ static void touch_cal_point(uint16_t rx, uint16_t ry)
 static void tap(int x, int y)
 {
     if (mode == MODE_CALWIZ) { if (calwiz_step < CW_DONE) calwiz_advance(); else calwiz_exit(); return; }
+    if (mode == MODE_COAXZ) { if (coaxz_step < CZ_DONE) coaxz_do(); else { mode = MODE_MAIN; sweep_running = 1; dirty |= D_FULL; } return; }
     if (mode == MODE_INFO || mode == MODE_SAMPLES || mode == MODE_ANTCHECK || mode == MODE_TUNE || mode == MODE_CABLE) { mode = MODE_MAIN; dirty |= D_FULL; return; }
     if (mode == MODE_TTEST) { if (x >= W - 90 && y < 40) { mode = MODE_MAIN; dirty |= D_FULL; } return; }
     if (mode == MODE_GRID) {
@@ -2160,6 +2214,7 @@ static void nav_move(int d)
 static void nav_hold(int d)
 {
     if (mode == MODE_CALWIZ) { if (d > 0) { if (calwiz_step < CW_DONE) calwiz_advance(); else calwiz_exit(); } else calwiz_exit(); return; }
+    if (mode == MODE_COAXZ) { if (d > 0) { if (coaxz_step < CZ_DONE) coaxz_do(); else coaxz_enter(); } else { mode = MODE_MAIN; sweep_running = 1; dirty |= D_FULL; } return; }
     if (mode == MODE_INFO || mode == MODE_TTEST || mode == MODE_SAMPLES || mode == MODE_ANTCHECK || mode == MODE_TUNE || mode == MODE_CABLE) { if (d < 0) { mode = MODE_MAIN; dirty |= D_FULL; } return; }
     if (mode == MODE_TCAL) { if (d < 0) { mode = MODE_MAIN; dirty |= D_FULL; say("touch cal cancelled", 3000); } return; }
     if (mode == MODE_GRID) { if (d > 0) grid_press(grid_sel); else grid_leave(); return; }
@@ -2254,6 +2309,7 @@ void ui_render_screen(void)                          /* the whole screen as it s
     else if (mode == MODE_TUNE) draw_tune(1);
     else if (mode == MODE_CABLE) draw_cable(1);
     else if (mode == MODE_CALWIZ) draw_calwiz(1);
+    else if (mode == MODE_COAXZ) draw_coaxz(1);
     else { dirty = D_FULL; render(); }
 }
 
@@ -2268,6 +2324,7 @@ static void render(void)
     if (mode == MODE_TUNE) { draw_tune(d & D_FULL); return; }
     if (mode == MODE_CABLE) { draw_cable(d & D_FULL); return; }
     if (mode == MODE_CALWIZ) { draw_calwiz(d & D_FULL); return; }
+    if (mode == MODE_COAXZ) { draw_coaxz(d & D_FULL); return; }
     td_drawing = 1;
     if (d & D_FULL) { lcd_fill(0, 0, W, H, C_BG); d |= D_LEGEND | D_GRAPH | D_READOUT | D_STATUS | D_MENU; }
     if (d & D_LEGEND) draw_legend();
@@ -2505,7 +2562,7 @@ static void cmd_display(int argc, char **argv)
 }
 static void print_ui(void)
 {
-    static const char *const mn[] = { "main", "grid", "touchcal", "touchtest", "version", "samples", "antcheck", "tune", "cable", "calwiz" };
+    static const char *const mn[] = { "main", "grid", "touchcal", "touchtest", "version", "samples", "antcheck", "tune", "cable", "calwiz", "coaxz" };
     if (mode == MODE_ANTCHECK) { ac_print_state(); return; }
     if (mode == MODE_TUNE) {
         con_puts("mode tune freq "); put_f((float)tune_freq / 1e6f, 6); con_puts(" MHz");
@@ -2518,6 +2575,11 @@ static void print_ui(void)
     if (mode == MODE_CALWIZ) {
         con_puts("mode calwiz step "); con_puts(calwiz_step < CW_DONE ? calwiz_nm[calwiz_step] : "done");
         if (calwiz_msg[0]) { con_puts(" ("); con_puts(calwiz_msg); con_putc(')'); }
+        con_puts("\r\n"); return;
+    }
+    if (mode == MODE_COAXZ) {
+        con_puts("mode coaxz step "); con_puts(coaxz_step == CZ_OPEN ? "open" : coaxz_step == CZ_SHORT ? "short" : "done");
+        if (coaxz_step == CZ_DONE) { con_puts(" z0 "); put_f(coaxz_z0, 1); con_puts(" ohm"); }
         con_puts("\r\n"); return;
     }
     con_puts("mode "); con_puts(mode == MODE_GRID ? (grid_kind == G_KEYPAD ? "keypad" : "bands") : mn[mode]);
@@ -2716,6 +2778,22 @@ void ui_command(int argc, char **argv)
             }
         }
         print_ui();
+        if (ui_on && lcd_ready) render();
+        return;
+    }
+    if (streq(c, "coaxz")) {
+        if (argc >= 2 && streq(argv[1], "reset")) { coaxz_enter(); con_puts("coaxz step open\r\n"); if (ui_on && lcd_ready) render(); return; }
+        if (mode != MODE_COAXZ) coaxz_enter();
+        if (argc >= 2) {
+            if (streq(argv[1], "open")) { coaxz_step = CZ_OPEN; coaxz_do(); }
+            else if (streq(argv[1], "short")) {
+                if (coaxz_step == CZ_OPEN) { con_puts("measure open first\r\n"); return; }
+                coaxz_step = CZ_SHORT; coaxz_do();
+            } else { con_puts("usage: coaxz [open|short|reset]\r\n"); return; }
+        }
+        con_puts("coaxz step "); con_puts(coaxz_step == CZ_OPEN ? "open" : coaxz_step == CZ_SHORT ? "short" : "done");
+        if (coaxz_step == CZ_DONE) { con_puts(" z0 "); put_f(coaxz_z0, 1); con_puts(" ohm"); }
+        con_puts("\r\n");
         if (ui_on && lcd_ready) render();
         return;
     }

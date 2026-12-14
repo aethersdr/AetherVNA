@@ -30,6 +30,33 @@ own probe firmware, and the licensed parts of the open NanoVNA V2 firmware.
   and the thru check rerun: stock v1.4.10 read 0 dB ±0.014 dB to 3 GHz after
   calibration; that is the acceptance bar for the port.
 
+## Decisions (maintainer, 2026-12-14)
+
+- **Human workflows, reimplemented clean-room from NanoVNA-DipStick's UX.** We
+  are bringing DipStick's approachable handheld-analyzer screens (Antenna Check
+  first) to AetherVNA, but **keeping the firmware agent-centric**: every workflow
+  is a full-screen readout *and* a parseable console verb, so nothing is
+  screen-only. DipStick (github.com/HamRadioDude/NanoVNA-DipStick, GPL-3) is a
+  NanoVNA-D fork for STM32F303; its C does not run on our AT32F403A / display
+  stack. We reproduce the **design** (screens, tasks, ratings, the
+  lengthen/shorten hint, the band-plan-by-ITU-region idea) on our own engine and
+  write our own code. No source is copied — the clean-room, V2-as-model
+  provenance above is unchanged; DipStick and its lineage (DiSlord, edy555) are
+  credited in README and on the About screen as the design inspiration.
+- **Stage 26 (Antenna Check), 2026-12-14:** `fw/antcheck.c` (hardware-free
+  SWR / rating / 2:1-bandwidth / dip / hint math, with a host test
+  `fw/test/antcheck_test.c`), `fw/bandplan.c` (band presets + per-mode target
+  segments, seeded with Region-2 values — **to be checked on the bench**), and
+  the `MODE_ANTCHECK` screen + `antcheck`/`band`/`region` console verbs in
+  `fw/ui.c`. Host-tested (`antcheck_test.c`, 7 cases) and **bench-proven on the
+  LiteVNA 64**: flashed with `aether-fabric/bench/litevna/flash.py`, driven over
+  the console across bands/modes/targets, screen captured with `screenshot.py`.
+  Two bugs found and fixed on the bench: (1) the console verb reported on stale
+  pts before the reconfigured band had swept — now it takes a blocking
+  `sweep_once()` first (`ac_sweep_fresh`); (2) a flat <=2:1 load was mislabelled
+  "no 2:1 bandwidth" — now distinguished as "<=2:1 across the sweep" (`bw_edge`).
+  Band-plan segment frequencies are still a Region-2 seed to review.
+
 ## Hardware (public sources)
 
 From Kerry Wong's teardown of a LiteVNA 62, board "LiteVNA 62-0.3"

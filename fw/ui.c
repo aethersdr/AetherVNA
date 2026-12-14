@@ -26,6 +26,8 @@
 #include "vna.h"
 #include "ui.h"
 #include "lcd.h"
+#include "bandplan.h"
+#include "antcheck.h"
 
 /* ---------- geometry and colours ---------- */
 #define GX0 40
@@ -168,7 +170,7 @@ static const char *const meas_name[MS_N] = { "off", "lc", "cable", "shuntlc", "s
 static uint8_t grid_values = 1, dot_grid, flipped;
 
 /* ---------- UI state ---------- */
-enum { MODE_MAIN, MODE_GRID, MODE_TCAL, MODE_TTEST, MODE_INFO, MODE_SAMPLES };
+enum { MODE_MAIN, MODE_GRID, MODE_TCAL, MODE_TTEST, MODE_INFO, MODE_SAMPLES, MODE_ANTCHECK };
 enum { D_LEGEND = 1, D_GRAPH = 2, D_READOUT = 4, D_STATUS = 8, D_MENU = 16, D_FULL = 32 };
 static uint8_t ui_on, have_data, boot_done, mode;
 static uint16_t dirty;
@@ -478,7 +480,7 @@ enum {
     A_NONE, A_BACK,
     /* submenus: A_SUB + menu id */
     A_SUB = 2, A_SUB_END = A_SUB + MN_N,
-    A_PAUSE = A_SUB_END, A_RECALL, A_MEASURE, A_SDCARD,
+    A_PAUSE = A_SUB_END, A_RECALL, A_MEASURE, A_SDCARD, A_ANTCHECK,
     A_TRACE0, A_TRACE3 = A_TRACE0 + 3, A_STORE0, A_STORE3 = A_STORE0 + 3,
     A_F0, A_FEND = A_F0 + F_N,                       /* set format (and channel by menu) */
     A_SM0 = A_FEND, A_SMEND = A_SM0 + 9,             /* Smith readout */
@@ -498,7 +500,7 @@ enum {
 };
 #define SUB(m) (A_SUB + (m))
 static uint8_t menus[MN_N][MROWS] = {                /* MN_SDLOAD is filled from the card */
-    [MN_HOME]    = { SUB(MN_DISPLAY), SUB(MN_MARKER), SUB(MN_STIM), SUB(MN_CALMENU), SUB(MN_RECALL), SUB(MN_MEAS), SUB(MN_SD), SUB(MN_CONFIG), A_PAUSE },
+    [MN_HOME]    = { A_ANTCHECK, SUB(MN_DISPLAY), SUB(MN_MARKER), SUB(MN_STIM), SUB(MN_CALMENU), SUB(MN_RECALL), SUB(MN_MEAS), SUB(MN_SD), SUB(MN_CONFIG), A_PAUSE },
     [MN_DISPLAY] = { SUB(MN_TRACE), SUB(MN_F11), SUB(MN_F21), A_CHANNEL, SUB(MN_SCALE), SUB(MN_TD), SUB(MN_AVG), A_PORTZ, A_BACK },
     [MN_TRACE]   = { A_TRACE0, A_TRACE0 + 1, A_TRACE0 + 2, A_TRACE0 + 3, A_STORE0, A_STORE0 + 1, A_STORE0 + 2, A_STORE0 + 3, A_BACK },
     [MN_F11]     = { A_F0 + F_LOGMAG, A_F0 + F_PHASE, A_F0 + F_DELAY, SUB(MN_S11SM), A_F0 + F_SWR, A_F0 + F_R, A_F0 + F_X, A_F0 + F_Z, SUB(MN_F11B), A_BACK },
@@ -578,6 +580,7 @@ static int item_label(int a, char *b)
         "CONFIG", "EXPERT", "SAVE", "RECALL", "SD CARD", "LOAD", "MEASURE", "TRANSFORM", "WINDOW", "TX POWER", "CAL KIT", "OPEN", "SHORT", "LOAD", ">MORE", "BRIGHTNESS" };
     char *p = b; *p = 0;
     if (a == A_BACK) { put_s(p, "< BACK"); return CK_NONE; }
+    if (a == A_ANTCHECK) { put_s(p, "ANTENNA CHECK"); return CK_NONE; }
     if (a >= A_SUB && a < A_SUB_END) { put_s(p, sub_n[a - A_SUB]); return CK_NONE; }
     if (a >= A_STORE0 && a <= A_STORE3) {
         int k = a - A_STORE0; p = put_s(p, "STORE "); *p++ = (char)('A' + k); *p = 0;
@@ -961,6 +964,63 @@ static void grid_press(int k)
     else if (l[0] == 'E') { keypad_enter(1, 1); return; }
     dirty |= D_MENU;
 }
+/* ---------- Antenna Check (a DipStick-style guided workflow) ----------
+ * A full-screen "pick a band, read the SWR" readout built on the existing
+ * engine (calibrated point_g, the band plan and antcheck.c). It owns the whole
+ * screen while active and is mirrored by the `antcheck` console verb. */
+static uint8_t  ac_band = 5;                 /* index into ham_bands (20m by default) */
+static uint8_t  ac_region = 2;               /* ITU region 1-3 */
+static uint8_t  ac_segmode = AC_MODE_SSB;    /* which band-plan segment is the target */
+static uint64_t ac_target;                   /* Hz; 0 until first set */
+static ac_result_t ac_res;
+
+static cpx      ac_gamma(int i, void *c) { (void)c; return point_g(i, 0); }   /* calibrated S11 */
+static uint64_t ac_freqfn(int i, void *c) { (void)c; return point_freq(i); }
+
+static void ac_reconfig_sweep(void)
+{
+    const ac_band_t *b = &ham_bands[ac_band];
+    set_sweep_ui(b->lo, b->hi, sweep_cfg.points < 51 ? 101 : sweep_cfg.points);
+}
+static void ac_recompute(void)
+{
+    if (have_data) ac_compute(ac_gamma, ac_freqfn, sweep_cfg.points, 0, ac_target, &ac_res);
+    else ac_res.have = 0;
+    dirty |= D_FULL;
+}
+static void ac_sweep_fresh(void)                     /* one blocking sweep over the band, then compute */
+{
+    uint8_t was = sweep_running; sweep_running = 0;  /* like `scan`: a clean synchronous sweep */
+    if (sweep_once() >= 0) have_data = 1;
+    sweep_running = was;
+    ac_recompute();
+}
+static void ac_set_band(int bi)
+{
+    if (bi < 0 || bi >= ham_bands_n) return;
+    ac_band = (uint8_t)bi;
+    ac_target = bandplan_target(bi, ac_region, ac_segmode);
+    ac_reconfig_sweep();
+    ac_res.have = 0; dirty |= D_FULL;                /* the new band's data comes from the next sweep */
+}
+static void antcheck_enter(void)
+{
+    if (!ac_target) ac_set_band(ac_band);
+    else ac_reconfig_sweep();
+    mode = MODE_ANTCHECK; sweep_running = 1;
+    ac_res.have = 0; dirty |= D_FULL;                /* screen shows "sweeping..." until a fresh sweep */
+}
+static void ac_target_step(int d)
+{
+    const ac_band_t *b = &ham_bands[ac_band];
+    uint64_t span = (uint64_t)b->hi - b->lo, step = jog_step ? jog_step : (span / 100 ? span / 100 : 1);
+    int64_t t = (int64_t)ac_target + (int64_t)d * (int64_t)step;
+    if (t < (int64_t)b->lo) t = b->lo;
+    if (t > (int64_t)b->hi) t = b->hi;
+    ac_target = (uint64_t)t;
+    ac_recompute();
+}
+
 static float search_val(int i) { return fkind(tr_act) == K_RECT ? trace_val(tr_act, i) : c_abs(point_g(i, tr[tr_act].ch)); }
 static int marker_search(int want_min)               /* global max or min of the active trace */
 {
@@ -1182,6 +1242,7 @@ static void act(int a)
     case A_CENH: cal_enhanced ^= 1; dirty |= D_MENU | D_GRAPH | D_LEGEND | D_READOUT; return;
     case A_TOUCHCAL: menu_open = 0; touch_cal_start(); return;
     case A_TOUCHTEST: menu_open = 0; ttest_show(); return;
+    case A_ANTCHECK: menu_open = 0; antcheck_enter(); return;
     case A_VERSION: menu_open = 0; info_show(); return;
     case A_FLIP: flipped ^= 1; madctl ^= 0xC0; lcd_cmd(0x36, &madctl, 1); dirty |= D_FULL; return;
     }
@@ -1454,6 +1515,50 @@ static void draw_readout(void)
     line_text(2, RY0 + RDY, b, C_DIM, xm);
 }
 
+static uint16_t ac_rating_color(int r) { return r >= 4 ? 0x07E0 : r == 3 ? 0xFFE0 : 0xF800; }
+static void draw_antcheck(void)
+{
+    const ac_band_t *b = &ham_bands[ac_band];
+    char s[96], *p;
+    lcd_fill(0, 0, W, H, C_BG);
+    p = put_s(s, "ANTENNA CHECK   "); p = put_s(p, b->name); *p++ = ' ';
+    for (const char *m = ac_mode_name[ac_segmode]; *m; m++) *p++ = (char)(*m >= 'a' && *m <= 'z' ? *m - 32 : *m);
+    p = put_s(p, "  R"); put_u(p, ac_region, 1);
+    ftext(12, 8, s, &font_m, C_TEXT, C_BG, W);
+    p = put_s(s, "Target "); put_freq(p, ac_target);
+    ftext(12, 34, s, &font_s, C_DIM, C_BG, W);
+
+    if (!ac_res.have) {
+        ftext(12, 120, "sweeping...", &font_l, C_DIM, C_BG, W);
+        ftext(12, H - 20, "jog: move target   hold left: back   tap: charts", &font_s, C_DIM, C_BG, W);
+        return;
+    }
+    uint16_t rc = ac_rating_color(ac_res.rating);
+    p = put_s(s, "SWR "); if (ac_res.swr >= 999) put_s(p, "---"); else put_fx(p, ac_res.swr, 2);
+    ftext(12, 58, s, &font_l, rc, C_BG, W);
+    for (int k = 0; k < 5; k++) lcd_fill(300 + k * 30, 64, 24, 24, k < ac_res.rating ? rc : C_BTN);
+    if (!ac_res.in_range) ftext(300, 96, "target off-band", &font_s, 0xF800, C_BG, W);
+
+    p = put_s(s, "Z "); p = put_rx(p, c_mk(ac_res.r, ac_res.x), 1); p = put_s(p, " " OHM "   |Z| ");
+    p = put_fx(p, ac_res.absz, 1); p = put_s(p, " " OHM "   RL "); p = put_fx(p, ac_res.rl, 1); put_s(p, " dB");
+    ftext(12, 118, s, &font_m, C_TEXT, C_BG, W);
+    p = put_s(s, "Best SWR "); p = put_fx(p, ac_res.minswr, 2); p = put_s(p, " at "); put_freq(p, ac_res.minswr_f);
+    ftext(12, 148, s, &font_s, C_DIM, C_BG, W);
+    if (ac_res.bw_ok) {
+        p = put_s(s, "2:1 bandwidth "); p = put_freq(p, ac_res.bw_hi - ac_res.bw_lo);
+        p = put_s(p, "  ("); p = put_freq(p, ac_res.bw_lo); *p++ = '-'; p = put_freq(p, ac_res.bw_hi); *p++ = ')'; *p = 0;
+    } else if (ac_res.bw_edge) put_s(s, "2:1 bandwidth: <=2:1 across the whole sweep");
+    else put_s(s, "2:1 bandwidth: none in band");
+    ftext(12, 170, s, &font_s, C_DIM, C_BG, W);
+    p = put_s(s, "Edge SWR "); p = put_fx(p, ac_res.edge_lo, 2); p = put_s(p, " / "); put_fx(p, ac_res.edge_hi, 2);
+    ftext(12, 192, s, &font_s, C_DIM, C_BG, W);
+    const char *h = ac_res.hint == AC_HINT_SHORTEN ? "Resonance below target - SHORTEN the antenna"
+                  : ac_res.hint == AC_HINT_LENGTHEN ? "Resonance above target - LENGTHEN the antenna"
+                  : "Good match";
+    ftext(12, 224, h, &font_m, ac_res.hint == AC_HINT_GOOD ? 0x07E0 : 0xFFE0, C_BG, W);
+    ftext(12, H - 20, "jog: move target   hold left: back   tap: charts", &font_s, C_DIM, C_BG, W);
+}
+
 /* ---------- MEASURE modes ----------
  * Our own derivations from circuit models, on the calibrated data. Rl is
  * the termination the S21 modes assume (both ports); port Z for L/C match.
@@ -1689,6 +1794,7 @@ static void info_show(void)
     p = put_s(b, "Battery "); p = put_fx(p, vbat_volts(), 2); p = put_s(p, " V   sweeps "); put_u(p, sweep_count, 1);
     ftext(16, 128, b, &font_s, C_DIM, C_BG, W);
     ftext(16, 146, "Text: Noto Sans (SIL Open Font License 1.1)", &font_s, C_DIM, C_BG, W);
+    ftext(16, 182, "Antenna Check: clean-room UI after NanoVNA-DipStick (HamRadioDude)", &font_s, C_DIM, C_BG, W);
     if (rtc_is_set()) {
         int y, mo, d, hh, mi, ss; rtc_to_date(rtc_get(), &y, &mo, &d, &hh, &mi, &ss);
         p = put_s(b, "Clock "); p = put_u(p, y, 4); *p++ = '-'; p = put_u(p, mo, 2); *p++ = '-'; p = put_u(p, d, 2); *p++ = ' ';
@@ -1761,7 +1867,7 @@ static void touch_cal_point(uint16_t rx, uint16_t ry)
 }
 static void tap(int x, int y)
 {
-    if (mode == MODE_INFO || mode == MODE_SAMPLES) { mode = MODE_MAIN; dirty |= D_FULL; return; }
+    if (mode == MODE_INFO || mode == MODE_SAMPLES || mode == MODE_ANTCHECK) { mode = MODE_MAIN; dirty |= D_FULL; return; }
     if (mode == MODE_TTEST) { if (x >= W - 90 && y < 40) { mode = MODE_MAIN; dirty |= D_FULL; } return; }
     if (mode == MODE_GRID) {
         int cols = grid_cols(), cw = W / cols, ch = (H - 64) / 4;
@@ -1815,6 +1921,7 @@ static void marker_step(int d)
 }
 static void nav_move(int d)
 {
+    if (mode == MODE_ANTCHECK) { ac_target_step(d); return; }
     if (mode == MODE_GRID) {
         int n = grid_cells(), k = grid_sel;
         do { k = (k + d + n) % n; } while (!*grid_label(k));
@@ -1825,7 +1932,7 @@ static void nav_move(int d)
 }
 static void nav_hold(int d)
 {
-    if (mode == MODE_INFO || mode == MODE_TTEST || mode == MODE_SAMPLES) { if (d < 0) { mode = MODE_MAIN; dirty |= D_FULL; } return; }
+    if (mode == MODE_INFO || mode == MODE_TTEST || mode == MODE_SAMPLES || mode == MODE_ANTCHECK) { if (d < 0) { mode = MODE_MAIN; dirty |= D_FULL; } return; }
     if (mode == MODE_TCAL) { if (d < 0) { mode = MODE_MAIN; dirty |= D_FULL; say("touch cal cancelled", 3000); } return; }
     if (mode == MODE_GRID) { if (d > 0) grid_press(grid_sel); else grid_leave(); return; }
     if (menu_open) { if (d > 0) menu_select(menu_sel); else act(A_BACK); }
@@ -1915,6 +2022,7 @@ void ui_render_screen(void)                          /* the whole screen as it s
     else if (mode == MODE_INFO) info_show();
     else if (mode == MODE_TTEST) ttest_show();
     else if (mode == MODE_SAMPLES) samples_draw();
+    else if (mode == MODE_ANTCHECK) draw_antcheck();
     else { dirty = D_FULL; render(); }
 }
 
@@ -1925,6 +2033,7 @@ static void render(void)
     td_prepare();                                    /* before any drawing: it uses the drawing's half of adc_buf as scratch */
     if (mode == MODE_TCAL || mode == MODE_INFO || mode == MODE_TTEST || mode == MODE_SAMPLES) return;
     if (mode == MODE_GRID) { if (d & (D_FULL | D_MENU)) draw_grid(); return; }
+    if (mode == MODE_ANTCHECK) { draw_antcheck(); return; }
     td_drawing = 1;
     if (d & D_FULL) { lcd_fill(0, 0, W, H, C_BG); d |= D_LEGEND | D_GRAPH | D_READOUT | D_STATUS | D_MENU; }
     if (d & D_LEGEND) draw_legend();
@@ -1969,6 +2078,7 @@ void ui_background(void)
     if (sweep_count != drawn_count) {
         drawn_count = sweep_count; have_data = 1;
         if (mk_tracking) { mk[mk_act].idx = marker_search(search_min); mk[mk_act].on = 1; }
+        if (mode == MODE_ANTCHECK) ac_recompute();
         dirty |= D_GRAPH | D_LEGEND | D_READOUT | D_STATUS;
     }
     if (msg[0] && (int32_t)(msg_until - ms_ticks) <= 0) dirty |= D_STATUS;
@@ -2006,6 +2116,43 @@ static void put_g(float v)                            /* console: a float in e-n
         if (v < 0) con_putc('-');
         con_float(a, 4); con_putc('e'); con_dec(e);
     } else put_f(v, 4);
+}
+/* Antenna Check console readback (mirrors the screen, parseable). */
+static void ac_mhz(uint64_t hz) { put_f((float)hz / 1e6f, 6); }
+static const char *ac_hint_txt(int h)
+{
+    return h == AC_HINT_SHORTEN ? "shorten (dip below target)"
+         : h == AC_HINT_LENGTHEN ? "lengthen (dip above target)"
+         : h == AC_HINT_GOOD ? "good match" : "n/a";
+}
+static void ac_print_report(void)
+{
+    const ac_band_t *b = &ham_bands[ac_band];
+    con_puts("band "); con_puts(b->name); con_putc(' '); ac_mhz(b->lo); con_putc('-'); ac_mhz(b->hi);
+    con_puts(" MHz region "); con_udec(ac_region); con_puts(" mode "); con_puts(ac_mode_name[ac_segmode]); con_puts("\r\n");
+    if (!ac_res.have) { con_puts("no data (resume a sweep)\r\n"); return; }
+    con_puts("target "); ac_mhz(ac_res.target); con_puts(" MHz");
+    if (!ac_res.in_range) con_puts(" (outside sweep)");
+    con_puts(" swr "); put_f(ac_res.swr, 3); con_puts(" rating "); con_udec(ac_res.rating); con_puts("/5\r\n");
+    con_puts("z "); put_f(ac_res.r, 2); con_putc(' '); put_f(ac_res.x, 2); con_puts(" ohm |z| "); put_f(ac_res.absz, 2);
+    con_puts(" ohm rl "); put_f(ac_res.rl, 2); con_puts(" dB\r\n");
+    con_puts("minswr "); put_f(ac_res.minswr, 3); con_puts(" at "); ac_mhz(ac_res.minswr_f); con_puts(" MHz\r\n");
+    if (ac_res.bw_ok) {
+        con_puts("bw2 "); put_f((float)(ac_res.bw_hi - ac_res.bw_lo) / 1e6f, 3);
+        con_puts(" MHz ("); ac_mhz(ac_res.bw_lo); con_putc('-'); ac_mhz(ac_res.bw_hi); con_puts(" MHz)\r\n");
+    } else if (ac_res.bw_edge) {
+        con_puts("bw2 >="); put_f((float)(ac_res.bw_hi - ac_res.bw_lo) / 1e6f, 3);
+        con_puts(" MHz (<=2:1 across the sweep, past an edge)\r\n");
+    } else con_puts("bw2 none (swr stays above 2:1 across the band)\r\n");
+    con_puts("edge low "); put_f(ac_res.edge_lo, 2); con_puts(" high "); put_f(ac_res.edge_hi, 2); con_puts("\r\n");
+    con_puts("hint "); con_puts(ac_hint_txt(ac_res.hint)); con_puts("\r\n");
+}
+static void ac_print_state(void)                     /* the one-line form for `ui state` */
+{
+    con_puts("mode antcheck band "); con_puts(ham_bands[ac_band].name);
+    con_puts(" target "); ac_mhz(ac_res.target); con_puts(" MHz");
+    if (ac_res.have) { con_puts(" swr "); put_f(ac_res.swr, 3); con_puts(" rating "); con_udec(ac_res.rating); con_puts("/5"); }
+    con_puts("\r\n");
 }
 static void print_trace(int t)
 {
@@ -2123,7 +2270,8 @@ static void cmd_display(int argc, char **argv)
 }
 static void print_ui(void)
 {
-    static const char *const mn[] = { "main", "grid", "touchcal", "touchtest", "version", "samples" };
+    static const char *const mn[] = { "main", "grid", "touchcal", "touchtest", "version", "samples", "antcheck" };
+    if (mode == MODE_ANTCHECK) { ac_print_state(); return; }
     con_puts("mode "); con_puts(mode == MODE_GRID ? (grid_kind == G_KEYPAD ? "keypad" : "bands") : mn[mode]);
     con_puts(" menu "); con_puts(menu_open ? menu_name[menu_id] : "closed");
     if (mode == MODE_GRID) { con_puts(" selected \""); con_puts(grid_label(grid_sel)); con_putc('"'); }
@@ -2191,6 +2339,48 @@ void ui_command(int argc, char **argv)
     if (streq(c, "marker")) { cmd_marker(argc, argv); if (ui_on && lcd_ready && dirty) render(); return; }
     if (streq(c, "display")) { cmd_display(argc, argv); if (ui_on && lcd_ready && dirty) render(); return; }
     if (streq(c, "ui")) { cmd_ui(argc, argv); return; }
+    if (streq(c, "band")) {
+        if (argc >= 2 && streq(argv[1], "list")) {
+            for (int k = 0; k < ham_bands_n; k++) {
+                con_puts(ham_bands[k].name); con_putc(' ');
+                ac_mhz(ham_bands[k].lo); con_putc('-'); ac_mhz(ham_bands[k].hi); con_puts(" MHz\r\n");
+            }
+            return;
+        }
+        if (argc >= 2) {
+            int bi = bandplan_find(argv[1]);
+            if (bi < 0) { con_puts("error: no such band (band list)\r\n"); return; }
+            ac_set_band(bi);
+        }
+        con_puts("band "); con_puts(ham_bands[ac_band].name); con_puts("\r\n");
+        if (ui_on && lcd_ready) render();
+        return;
+    }
+    if (streq(c, "region")) {
+        if (argc >= 2) {
+            int r; if (!decval(argv[1], &r) || r < 1 || r > 3) { con_puts("usage: region 1|2|3\r\n"); return; }
+            ac_region = (uint8_t)r; ac_set_band(ac_band);
+        }
+        con_puts("region "); con_udec(ac_region); con_puts("\r\n");
+        if (ui_on && lcd_ready) render();
+        return;
+    }
+    if (streq(c, "antcheck")) {
+        if (argc >= 2) {
+            int m = -1; for (int k = 0; k < AC_MODE_N; k++) if (streq(argv[1], ac_mode_name[k])) m = k;
+            if (m >= 0) { ac_segmode = (uint8_t)m; uint32_t t = bandplan_target(ac_band, ac_region, m); if (t) ac_target = t; }
+            else {
+                float v;
+                if (parse_num(argv[1], 1e6f, &v) && v > 0) ac_target = (uint64_t)(v + 0.5f);
+                else { con_puts("usage: antcheck [<MHz>|cw|data|ssb|am|fm]\r\n"); return; }
+            }
+        }
+        if (mode != MODE_ANTCHECK) antcheck_enter(); else ac_reconfig_sweep();
+        ac_sweep_fresh();                            /* fresh data over the band before reporting */
+        ac_print_report();
+        if (ui_on && lcd_ready) render();
+        return;
+    }
     if (streq(c, "calkit")) {                        /* calkit [ideal|open c0 c1 c2 c3 delay|short l0 l1 l2 l3 delay|load r l delay|thru delay] */
         float v[5]; int nv = argc - 2, ok = 1;
         for (int k = 0; k < nv && k < 5; k++) if (!parse_num(argv[2 + k], 1, &v[k])) ok = 0;

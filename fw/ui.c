@@ -171,7 +171,7 @@ static const char *const meas_name[MS_N] = { "off", "lc", "cable", "shuntlc", "s
 static uint8_t grid_values = 1, dot_grid, flipped;
 
 /* ---------- UI state ---------- */
-enum { MODE_MAIN, MODE_GRID, MODE_TCAL, MODE_TTEST, MODE_INFO, MODE_SAMPLES, MODE_ANTCHECK, MODE_TUNE, MODE_CABLE, MODE_CALWIZ, MODE_COAXZ };
+enum { MODE_MAIN, MODE_GRID, MODE_TCAL, MODE_TTEST, MODE_INFO, MODE_SAMPLES, MODE_ANTCHECK, MODE_TUNE, MODE_CABLE, MODE_CALWIZ, MODE_COAXZ, MODE_MBAND };
 enum { D_LEGEND = 1, D_GRAPH = 2, D_READOUT = 4, D_STATUS = 8, D_MENU = 16, D_FULL = 32 };
 static uint8_t ui_on, have_data, boot_done, mode;
 static uint16_t dirty;
@@ -481,7 +481,7 @@ enum {
     A_NONE, A_BACK,
     /* submenus: A_SUB + menu id */
     A_SUB = 2, A_SUB_END = A_SUB + MN_N,
-    A_PAUSE = A_SUB_END, A_RECALL, A_MEASURE, A_SDCARD, A_ANTCHECK, A_TUNEMODE, A_CABLECHECK, A_CALWIZ, A_COAXZ,
+    A_PAUSE = A_SUB_END, A_RECALL, A_MEASURE, A_SDCARD, A_ANTCHECK, A_TUNEMODE, A_CABLECHECK, A_CALWIZ, A_COAXZ, A_MBAND,
     A_TRACE0, A_TRACE3 = A_TRACE0 + 3, A_STORE0, A_STORE3 = A_STORE0 + 3,
     A_F0, A_FEND = A_F0 + F_N,                       /* set format (and channel by menu) */
     A_SM0 = A_FEND, A_SMEND = A_SM0 + 9,             /* Smith readout */
@@ -502,7 +502,7 @@ enum {
 #define SUB(m) (A_SUB + (m))
 static uint8_t menus[MN_N][MROWS] = {                /* MN_SDLOAD is filled from the card */
     [MN_HOME]    = { SUB(MN_WORK), SUB(MN_DISPLAY), SUB(MN_MARKER), SUB(MN_STIM), SUB(MN_CALMENU), SUB(MN_RECALL), SUB(MN_MEAS), SUB(MN_SD), SUB(MN_CONFIG), A_PAUSE },
-    [MN_WORK]    = { A_CALWIZ, A_ANTCHECK, A_TUNEMODE, A_CABLECHECK, A_COAXZ, A_BACK },
+    [MN_WORK]    = { A_CALWIZ, A_ANTCHECK, A_TUNEMODE, A_CABLECHECK, A_COAXZ, A_MBAND, A_BACK },
     [MN_DISPLAY] = { SUB(MN_TRACE), SUB(MN_F11), SUB(MN_F21), A_CHANNEL, SUB(MN_SCALE), SUB(MN_TD), SUB(MN_AVG), A_PORTZ, A_BACK },
     [MN_TRACE]   = { A_TRACE0, A_TRACE0 + 1, A_TRACE0 + 2, A_TRACE0 + 3, A_STORE0, A_STORE0 + 1, A_STORE0 + 2, A_STORE0 + 3, A_BACK },
     [MN_F11]     = { A_F0 + F_LOGMAG, A_F0 + F_PHASE, A_F0 + F_DELAY, SUB(MN_S11SM), A_F0 + F_SWR, A_F0 + F_R, A_F0 + F_X, A_F0 + F_Z, SUB(MN_F11B), A_BACK },
@@ -587,6 +587,7 @@ static int item_label(int a, char *b)
     if (a == A_CABLECHECK) { put_s(p, "CABLE CHECK"); return CK_NONE; }
     if (a == A_CALWIZ) { put_s(p, "CALIBRATE"); return CK_NONE; }
     if (a == A_COAXZ) { put_s(p, "COAX Z0"); return CK_NONE; }
+    if (a == A_MBAND) { put_s(p, "MULTI-BAND"); return CK_NONE; }
     if (a >= A_SUB && a < A_SUB_END) { put_s(p, sub_n[a - A_SUB]); return CK_NONE; }
     if (a >= A_STORE0 && a <= A_STORE3) {
         int k = a - A_STORE0; p = put_s(p, "STORE "); *p++ = (char)('A' + k); *p = 0;
@@ -1180,6 +1181,48 @@ static void calwiz_advance(void)
     dirty |= D_FULL;
 }
 
+/* ---------- Multi-band scan (DipStick-style) ----------
+ * Best SWR + frequency (and a rating) in every band of a group, for multiband
+ * antennas. Sweeps each band in turn (auto-loading any saved cal), progressive.
+ * Mirrored by the `mbandscan` console verb. */
+#define MBAND_MAX 16
+enum { MG_HF, MG_VU, MG_ALL, MG_N };
+static const char *const mband_group_name[MG_N] = { "HF", "VHF/UHF", "all" };
+static uint8_t mband_group, mband_n, mband_done;
+static uint8_t mband_idx[MBAND_MAX];
+static struct { float swr; uint64_t freq; uint8_t rating; } mband_r[MBAND_MAX];
+static int mband_in_group(int g, int bi)
+{
+    uint32_t hi = ham_bands[bi].hi;
+    if (g == MG_ALL) return 1;
+    if (g == MG_HF) return hi <= 55000000u;
+    return hi > 55000000u && hi <= 500000000u;    /* VHF/UHF */
+}
+static void mband_build(void)
+{
+    mband_n = 0;
+    for (int bi = 0; bi < ham_bands_n && mband_n < MBAND_MAX; bi++)
+        if (mband_in_group(mband_group, bi)) mband_idx[mband_n++] = (uint8_t)bi;
+    mband_done = 0;
+}
+static void mband_enter(void) { mband_build(); mode = MODE_MBAND; sweep_running = 0; dirty |= D_FULL; }
+static void mband_scan_one(void)                  /* sweep the next band, store its best SWR */
+{
+    if (mband_done >= mband_n) return;
+    const ac_band_t *b = &ham_bands[mband_idx[mband_done]];
+    set_sweep_ui(b->lo, b->hi, 101);
+    cal_autoload();
+    uint8_t was = sweep_running; sweep_running = 0;
+    if (sweep_once() >= 0) have_data = 1;
+    sweep_running = was;
+    float smin = 1e9f; uint64_t fmin = b->lo; int n = sweep_cfg.points;
+    for (int i = 0; i < n; i++) { float s = ac_swr_of(point_g(i, 0)); if (s < smin) { smin = s; fmin = point_freq(i); } }
+    mband_r[mband_done].swr = smin; mband_r[mband_done].freq = fmin; mband_r[mband_done].rating = (uint8_t)ac_rating(smin);
+    mband_done++;
+    dirty |= D_GRAPH;
+}
+static void mband_group_step(int d) { mband_group = (uint8_t)((mband_group + d + MG_N) % MG_N); mband_build(); dirty |= D_FULL; }
+
 static float search_val(int i) { return fkind(tr_act) == K_RECT ? trace_val(tr_act, i) : c_abs(point_g(i, tr[tr_act].ch)); }
 static int marker_search(int want_min)               /* global max or min of the active trace */
 {
@@ -1408,6 +1451,7 @@ static void act(int a)
     case A_CABLECHECK: menu_open = 0; cable_enter(); return;
     case A_CALWIZ: menu_open = 0; calwiz_enter(); return;
     case A_COAXZ: menu_open = 0; coaxz_enter(); return;
+    case A_MBAND: menu_open = 0; mband_enter(); return;
     case A_VERSION: menu_open = 0; info_show(); return;
     case A_FLIP: flipped ^= 1; madctl ^= 0xC0; lcd_cmd(0x36, &madctl, 1); dirty |= D_FULL; return;
     }
@@ -1836,6 +1880,31 @@ static void draw_coaxz(int full)
     fline(12, H - 20, "hold right: measure   hold left: back", &font_s, C_DIM, W);
 }
 
+static void draw_mband(int full)
+{
+    char s[64], *p;
+    if (full) lcd_fill(0, 0, W, H, C_BG);
+    p = put_s(s, "MULTI-BAND SCAN   "); p = put_s(p, mband_group_name[mband_group]);
+    if (mband_done < mband_n) { p = put_s(p, "   "); p = put_u(p, mband_done, 1); *p++ = '/'; put_u(p, mband_n, 1); }
+    fline(12, 8, s, &font_m, C_TEXT, W);
+    for (int k = 0; k < mband_n && k < 11; k++) {
+        int y = 40 + k * 24;
+        const ac_band_t *b = &ham_bands[mband_idx[k]];
+        if (k < mband_done) {
+            uint16_t rc = ac_rating_color(mband_r[k].rating);
+            p = put_s(s, b->name); while (p - s < 6) *p++ = ' ';
+            p = put_s(p, "SWR "); if (mband_r[k].swr >= 999) p = put_s(p, "---"); else p = put_fx(p, mband_r[k].swr, 2);
+            p = put_s(p, "  "); put_freq(p, mband_r[k].freq);
+            fline(12, y, s, &font_s, rc, 300);
+            for (int j = 0; j < 5; j++) lcd_fill(310 + j * 26, y + 1, 20, 14, j < mband_r[k].rating ? rc : C_BTN);
+        } else {
+            p = put_s(s, b->name); put_s(p, "   ...");
+            fline(12, y, s, &font_s, C_DIM, W);
+        }
+    }
+    fline(12, H - 20, "jog: band group   hold left: back   tap: charts", &font_s, C_DIM, W);
+}
+
 /* ---------- MEASURE modes ----------
  * Our own derivations from circuit models, on the calibrated data. Rl is
  * the termination the S21 modes assume (both ports); port Z for L/C match.
@@ -2146,7 +2215,7 @@ static void tap(int x, int y)
 {
     if (mode == MODE_CALWIZ) { if (calwiz_step < CW_DONE) calwiz_advance(); else calwiz_exit(); return; }
     if (mode == MODE_COAXZ) { if (coaxz_step < CZ_DONE) coaxz_do(); else { mode = MODE_MAIN; sweep_running = 1; dirty |= D_FULL; } return; }
-    if (mode == MODE_INFO || mode == MODE_SAMPLES || mode == MODE_ANTCHECK || mode == MODE_TUNE || mode == MODE_CABLE) { mode = MODE_MAIN; dirty |= D_FULL; return; }
+    if (mode == MODE_INFO || mode == MODE_SAMPLES || mode == MODE_ANTCHECK || mode == MODE_TUNE || mode == MODE_CABLE || mode == MODE_MBAND) { mode = MODE_MAIN; dirty |= D_FULL; return; }
     if (mode == MODE_TTEST) { if (x >= W - 90 && y < 40) { mode = MODE_MAIN; dirty |= D_FULL; } return; }
     if (mode == MODE_GRID) {
         int cols = grid_cols(), cw = W / cols, ch = (H - 64) / 4;
@@ -2203,6 +2272,7 @@ static void nav_move(int d)
     if (mode == MODE_ANTCHECK) { ac_target_step(d); return; }
     if (mode == MODE_TUNE) { tune_step(d); return; }
     if (mode == MODE_CABLE) { cable_coax_step(d); return; }
+    if (mode == MODE_MBAND) { mband_group_step(d); return; }
     if (mode == MODE_GRID) {
         int n = grid_cells(), k = grid_sel;
         do { k = (k + d + n) % n; } while (!*grid_label(k));
@@ -2215,6 +2285,7 @@ static void nav_hold(int d)
 {
     if (mode == MODE_CALWIZ) { if (d > 0) { if (calwiz_step < CW_DONE) calwiz_advance(); else calwiz_exit(); } else calwiz_exit(); return; }
     if (mode == MODE_COAXZ) { if (d > 0) { if (coaxz_step < CZ_DONE) coaxz_do(); else coaxz_enter(); } else { mode = MODE_MAIN; sweep_running = 1; dirty |= D_FULL; } return; }
+    if (mode == MODE_MBAND) { if (d > 0) { mband_build(); dirty |= D_FULL; } else { mode = MODE_MAIN; sweep_running = 1; dirty |= D_FULL; } return; }
     if (mode == MODE_INFO || mode == MODE_TTEST || mode == MODE_SAMPLES || mode == MODE_ANTCHECK || mode == MODE_TUNE || mode == MODE_CABLE) { if (d < 0) { mode = MODE_MAIN; dirty |= D_FULL; } return; }
     if (mode == MODE_TCAL) { if (d < 0) { mode = MODE_MAIN; dirty |= D_FULL; say("touch cal cancelled", 3000); } return; }
     if (mode == MODE_GRID) { if (d > 0) grid_press(grid_sel); else grid_leave(); return; }
@@ -2310,6 +2381,7 @@ void ui_render_screen(void)                          /* the whole screen as it s
     else if (mode == MODE_CABLE) draw_cable(1);
     else if (mode == MODE_CALWIZ) draw_calwiz(1);
     else if (mode == MODE_COAXZ) draw_coaxz(1);
+    else if (mode == MODE_MBAND) draw_mband(1);
     else { dirty = D_FULL; render(); }
 }
 
@@ -2325,6 +2397,7 @@ static void render(void)
     if (mode == MODE_CABLE) { draw_cable(d & D_FULL); return; }
     if (mode == MODE_CALWIZ) { draw_calwiz(d & D_FULL); return; }
     if (mode == MODE_COAXZ) { draw_coaxz(d & D_FULL); return; }
+    if (mode == MODE_MBAND) { draw_mband(d & D_FULL); return; }
     td_drawing = 1;
     if (d & D_FULL) { lcd_fill(0, 0, W, H, C_BG); d |= D_LEGEND | D_GRAPH | D_READOUT | D_STATUS | D_MENU; }
     if (d & D_LEGEND) draw_legend();
@@ -2366,6 +2439,7 @@ void ui_background(void)
     }
     if (!ui_on || !lcd_ready) return;
     jog_poll(); touch_poll();
+    if (mode == MODE_MBAND && mband_done < mband_n) mband_scan_one();   /* progressive scan, one band per tick */
     if (sweep_count != drawn_count) {
         drawn_count = sweep_count; have_data = 1;
         if (mk_tracking) { mk[mk_act].idx = marker_search(search_min); mk[mk_act].on = 1; }
@@ -2562,7 +2636,7 @@ static void cmd_display(int argc, char **argv)
 }
 static void print_ui(void)
 {
-    static const char *const mn[] = { "main", "grid", "touchcal", "touchtest", "version", "samples", "antcheck", "tune", "cable", "calwiz", "coaxz" };
+    static const char *const mn[] = { "main", "grid", "touchcal", "touchtest", "version", "samples", "antcheck", "tune", "cable", "calwiz", "coaxz", "mband" };
     if (mode == MODE_ANTCHECK) { ac_print_state(); return; }
     if (mode == MODE_TUNE) {
         con_puts("mode tune freq "); put_f((float)tune_freq / 1e6f, 6); con_puts(" MHz");
@@ -2581,6 +2655,10 @@ static void print_ui(void)
         con_puts("mode coaxz step "); con_puts(coaxz_step == CZ_OPEN ? "open" : coaxz_step == CZ_SHORT ? "short" : "done");
         if (coaxz_step == CZ_DONE) { con_puts(" z0 "); put_f(coaxz_z0, 1); con_puts(" ohm"); }
         con_puts("\r\n"); return;
+    }
+    if (mode == MODE_MBAND) {
+        con_puts("mode mband group "); con_puts(mband_group_name[mband_group]);
+        con_puts(" scanned "); con_udec(mband_done); con_putc('/'); con_udec(mband_n); con_puts("\r\n"); return;
     }
     con_puts("mode "); con_puts(mode == MODE_GRID ? (grid_kind == G_KEYPAD ? "keypad" : "bands") : mn[mode]);
     con_puts(" menu "); con_puts(menu_open ? menu_name[menu_id] : "closed");
@@ -2794,6 +2872,24 @@ void ui_command(int argc, char **argv)
         con_puts("coaxz step "); con_puts(coaxz_step == CZ_OPEN ? "open" : coaxz_step == CZ_SHORT ? "short" : "done");
         if (coaxz_step == CZ_DONE) { con_puts(" z0 "); put_f(coaxz_z0, 1); con_puts(" ohm"); }
         con_puts("\r\n");
+        if (ui_on && lcd_ready) render();
+        return;
+    }
+    if (streq(c, "mbandscan")) {
+        if (argc >= 2) {
+            int g = streq(argv[1], "hf") ? MG_HF : streq(argv[1], "vhf") ? MG_VU : streq(argv[1], "all") ? MG_ALL : -1;
+            if (g < 0) { con_puts("usage: mbandscan [hf|vhf|all]\r\n"); return; }
+            mband_group = (uint8_t)g;
+        }
+        if (mode != MODE_MBAND) mband_enter(); else mband_build();
+        while (mband_done < mband_n) mband_scan_one();
+        con_puts("group "); con_puts(mband_group_name[mband_group]); con_puts("\r\n");
+        for (int k = 0; k < mband_n; k++) {
+            con_puts(ham_bands[mband_idx[k]].name); con_putc(' ');
+            con_puts("swr "); put_f(mband_r[k].swr, 3);
+            con_puts(" at "); put_f((float)mband_r[k].freq / 1e6f, 6); con_puts(" MHz rating ");
+            con_udec(mband_r[k].rating); con_puts("/5\r\n");
+        }
         if (ui_on && lcd_ready) render();
         return;
     }

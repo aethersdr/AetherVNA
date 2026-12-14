@@ -106,6 +106,14 @@ own probe firmware, and the licensed parts of the open NanoVNA V2 firmware.
   computation: the ~50 ohm load as both open and short gave **Z0 49.8 ohm** (= sqrt
   50x50); a real two-step needs a cable with an open/short far end. VF-from-length
   is a possible refinement (needs the delay, which MS_CABLE already computes).
+- **Stage 32 (Multi-band scan), 2026-12-14:** `MODE_MBAND` in `fw/ui.c` sweeps each
+  band of a group (HF: hi<=55 MHz; VHF/UHF: 55 MHz<hi<=500 MHz; all) in turn,
+  auto-loading any saved cal per band, and shows a per-band table of best SWR +
+  frequency + rating. On-screen the scan is progressive (one band per `ui_background`
+  tick); `mbandscan [hf|vhf|all]` does a blocking scan and prints the table. Results
+  in a small `mband_r[16]` array (no per-point storage). Bench-proven on the LiteVNA
+  64: HF (11 bands) and VHF/UHF (3 bands) tables, SWR trending 1.28->1.01 on the
+  ~50 ohm load. Note: 6m (hi 54 MHz) lands in the HF group by the hi<=55 rule.
 
 ## Hardware (public sources)
 

@@ -89,6 +89,7 @@ extern uint8_t cal_on;                   /* apply when valid */
 int  cal_valid(void);
 int  cal_measure(int which);
 int  cal_solve(void);
+int  cal_solve_osl(void);                /* reflection-only (open/short/load); no thru */
 void cal_reset(void);
 int  cal_range(uint64_t *start, uint64_t *stop, int *points);   /* the sweep the standards were measured on */
 void cal_apply(int i, cpx *s11, cpx *s21);

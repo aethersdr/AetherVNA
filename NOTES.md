@@ -75,6 +75,18 @@ own probe firmware, and the licensed parts of the open NanoVNA V2 firmware.
   path, picker, guard and rendering were checked on the LiteVNA 64; a real-coax
   (open/short far end) measurement is a maintainer bench step. A dedicated
   two-step open+short Coax Z0 (Z0 = sqrt(Zopen*Zshort)) is a possible follow-on.
+- **Stage 29 (Guided cal wizard), 2026-12-14:** `MODE_CALWIZ` in `fw/ui.c` walks
+  OPEN/SHORT/LOAD on port 1 with wrong-standard detection (SHORT must be ~180 deg
+  from OPEN; LOAD must reflect far less than OPEN), then a new reflection-only
+  solve `cal_solve_osl()` in `fw/vna.c` (the S11 error terms from O/S/L; no thru,
+  S21 left pass-through). The engine's full `cal_solve` needs OSLT; antenna cal is
+  OSL, hence the new function. `calwiz [open|short|load|done|reset]` console verb.
+  **Important: a cal is valid only for the sweep it was taken on** (`same_cfg`), so
+  the wizard calibrates the CURRENT sweep; each workflow's band is a different
+  sweep, so a per-range cal store with auto-load is a needed follow-on. Flow,
+  detection, rendering and console parity bench-proven on the LiteVNA 64 (the same
+  ~50 ohm load correctly tripped both wrong-standard warnings); a real OSL cal
+  needs physical standards.
 
 ## Hardware (public sources)
 

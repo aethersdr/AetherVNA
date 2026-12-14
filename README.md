@@ -74,7 +74,8 @@ See [`NOTES.md`](NOTES.md) for decisions, sources, findings and recovery.
 | 26: human workflows (Antenna Check): pick a band, read SWR with a five-square rating, 2:1 bandwidth, impedance, the resonance dip and a lengthen/shorten hint; band plan with per-mode targets by ITU region; a full-screen readout mirrored by `antcheck`/`band`/`region`. A clean-room reimplementation of NanoVNA-DipStick's UX (see Credits), on our own engine | Done; host-tested and bench-proven on a LiteVNA 64 |
 | 27: Tune Mode: one frequency live, big SWR with a best-seen mark, Z, \|Z\|, return loss, phase, Q and the reactance as a series L or C, for adjusting a tuner, whip or match; `tunemode` console verb. The workflows are grouped under an ANALYZER menu | Done; bench-proven on a LiteVNA 64 |
 | 28: Cable Check: far-end open/short, cable length at a chosen velocity factor, Z0 and one-way loss (reuses the MS_CABLE math), with a coax-type VF picker (the jog cycles it) and a "matched load or no cable" guard; `cablecheck`/`coax` console verbs | Done; path and UI checked on a LiteVNA 64 (a real-coax measurement is a bench step) |
-| Later: more DipStick-style workflows (a dedicated two-step open+short Coax Z0, multi-band scan, guided calibration); open/short level check above 1 GHz, the near-integer MAX2871 states, validating the temperature correction | Planned |
+| 29: Guided calibration wizard: OPEN/SHORT/LOAD on port 1 with wrong-standard detection (relative phase/magnitude), then a reflection-only solve (new `cal_solve_osl`, no thru); calibrates the current sweep; `calwiz` console verb | Done; flow, detection and rendering bench-proven on a LiteVNA 64 (a full cal needs real OSL standards) |
+| Later: more DipStick-style workflows (a dedicated two-step open+short Coax Z0, multi-band scan); per-range calibration store with auto-load; open/short level check above 1 GHz, the near-integer MAX2871 states, validating the temperature correction | Planned |
 
 ## Build and flash
 
@@ -104,6 +105,7 @@ commands follow NanoVNA-D so existing tools can drive it:
 | `band [list\|<name>]`, `region [1\|2\|3]` | select the band preset / ITU region for Antenna Check |
 | `tunemode [<MHz>]` | Tune Mode: one frequency live; prints SWR + best-seen, Z, \|Z\|, return loss, Z phase, Q and the series L/C |
 | `cablecheck`, `coax [list\|<type>\|vf <v>]` | Cable Check: far-end open/short, length (at the coax VF), Z0 and one-way loss, or a matched-load note; pick the coax VF |
+| `calwiz [open\|short\|load\|done\|reset]` | guided OSL reflection calibration of the current sweep, with wrong-standard detection |
 | `flags` | per point: tuned frequency, reference level, ok/clip/lowref/range/missed (conversions lost in every recapture) |
 | `gain [auto\|0..3]`, `avg [auto\|n]`, `retune [0\|1]`, `bracket [0\|1]`, `settle`, `tsettle`, `power [0-3]`, `split [Hz]`, `tcxo [Hz]`, `time [YYYYMMDDhhmmss]` | measurement and clock settings |
 | `info`, `version`, `vbat`, `temp`, `jog`, `touch` | identity, state (with the capture timing revision and recaptures), battery, MCU temperature sensor (mV), inputs |

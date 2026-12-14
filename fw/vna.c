@@ -639,6 +639,31 @@ int cal_solve(void)
     terms_ok = 1; cal_on = 1;
     return 0;
 }
+/* Reflection-only (OPEN/SHORT/LOAD) solve: the S11 error terms, no thru needed.
+ * S21 is left uncalibrated (pass-through) since an antenna cal has no thru. */
+int cal_solve_osl(void)
+{
+    if ((cal_have & 7) != 7) return -1;             /* need open, short, load */
+    for (int i = 0; i < cal_cfg.points; i++) {
+        cpx mo = std_open[i], ms = std_short[i], ml = std_load[i];
+        float f = cal_cfg.points > 1 ? (float)cal_cfg.start + (float)(cal_cfg.stop - cal_cfg.start) * i / (cal_cfg.points - 1) : (float)cal_cfg.start;
+        cpx go, gs, gl; kit_gammas(f, &go, &gs, &gl);
+        cpx a[3][4] = {
+            { c_mk(1, 0), c_mul(go, mo), c_mk(-go.re, -go.im), mo },
+            { c_mk(1, 0), c_mul(gs, ms), c_mk(-gs.re, -gs.im), ms },
+            { c_mk(1, 0), c_mul(gl, ml), c_mk(-gl.re, -gl.im), ml },
+        };
+        cpx x[3];
+        if (solve3(a, x) < 0) return -2;
+        terms_t *t = &terms[i];
+        t->e00 = x[0]; t->e11 = x[1]; t->de = x[2];
+        t->e30 = (cal_have & CAL_ISO_BIT) ? std_iso[i] : c_mk(0, 0);
+        t->e22 = c_mk(0, 0); t->e10e32 = c_mk(1, 0);   /* S21 uncalibrated pass-through */
+        service();
+    }
+    terms_ok = 1; cal_on = 1;
+    return 0;
+}
 uint8_t cal_enhanced = 1;                       /* 0: S21 by response and isolation only */
 void cal_apply(int i, cpx *s11, cpx *s21)
 {

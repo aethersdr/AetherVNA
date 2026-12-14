@@ -199,7 +199,7 @@ static void cmd_help(void)
              "  transform [on|off|impulse|step|bandpass|window min|normal|max] |\r\n"
              "  ui [state|tap <x> <y>|jog l|r|L|R|rr|menu <name>|select <row>|redraw] | touch [cal|map [ax bx ay by swap]] |\r\n"
              "  antcheck [<MHz>|cw|data|ssb|am|fm] | band [list|<name>] | region [1|2|3] | tunemode [<MHz>] |\r\n"
-             "  cablecheck | coax [list|<type>|vf <v>] |\r\n"
+             "  cablecheck | coax [list|<type>|vf <v>] | calwiz [open|short|load|done|reset] |\r\n"
              "  lcd [init|test|ui [nosweep]|off|capture|madctl <hex>|inv 0|1|marker <i>|status] | backlight [0|1]\r\n"
              "instrument: version | info | vbat | temp [comp 0|1|warn <mV>] | clk [tcxo] | sd [status|probe|cs <pin>|init|mount|ls|verify|write] |\r\n"
              "  save <0-6> | recall <0-6> | config [save|erase] | bootloader | reset\r\n"
@@ -339,7 +339,7 @@ void console_line(char *line)
         if (argv_[2][0] == 'r') pin_input((uint8_t)pp, 0); else pin_out((uint8_t)pp, argv_[2][0] == '1');
         con_puts("ok\r\n");
     }
-    else if (streq(c, "lcd") || streq(c, "backlight") || streq(c, "touch") || streq(c, "trace") || streq(c, "marker") || streq(c, "display") || streq(c, "ui") || streq(c, "measure") || streq(c, "point") || streq(c, "transform") || streq(c, "calkit") || streq(c, "antcheck") || streq(c, "band") || streq(c, "region") || streq(c, "tunemode") || streq(c, "cablecheck") || streq(c, "coax")) ui_command(argc_, argv_);
+    else if (streq(c, "lcd") || streq(c, "backlight") || streq(c, "touch") || streq(c, "trace") || streq(c, "marker") || streq(c, "display") || streq(c, "ui") || streq(c, "measure") || streq(c, "point") || streq(c, "transform") || streq(c, "calkit") || streq(c, "antcheck") || streq(c, "band") || streq(c, "region") || streq(c, "tunemode") || streq(c, "cablecheck") || streq(c, "coax") || streq(c, "calwiz")) ui_command(argc_, argv_);
     else if (streq(c, "sd")) sd_command(argc_, argv_);
     else if (streq(c, "usb")) { if (argc_ == 2 && streq(argv_[1], "restart")) usb_reconnect(); else usb_report(); }
     else if (streq(c, "time")) {                     /* time [YYYYMMDDhhmmss] */

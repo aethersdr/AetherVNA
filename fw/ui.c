@@ -171,7 +171,7 @@ static const char *const meas_name[MS_N] = { "off", "lc", "cable", "shuntlc", "s
 static uint8_t grid_values = 1, dot_grid, flipped;
 
 /* ---------- UI state ---------- */
-enum { MODE_MAIN, MODE_GRID, MODE_TCAL, MODE_TTEST, MODE_INFO, MODE_SAMPLES, MODE_ANTCHECK, MODE_TUNE, MODE_CABLE };
+enum { MODE_MAIN, MODE_GRID, MODE_TCAL, MODE_TTEST, MODE_INFO, MODE_SAMPLES, MODE_ANTCHECK, MODE_TUNE, MODE_CABLE, MODE_CALWIZ };
 enum { D_LEGEND = 1, D_GRAPH = 2, D_READOUT = 4, D_STATUS = 8, D_MENU = 16, D_FULL = 32 };
 static uint8_t ui_on, have_data, boot_done, mode;
 static uint16_t dirty;
@@ -481,7 +481,7 @@ enum {
     A_NONE, A_BACK,
     /* submenus: A_SUB + menu id */
     A_SUB = 2, A_SUB_END = A_SUB + MN_N,
-    A_PAUSE = A_SUB_END, A_RECALL, A_MEASURE, A_SDCARD, A_ANTCHECK, A_TUNEMODE, A_CABLECHECK,
+    A_PAUSE = A_SUB_END, A_RECALL, A_MEASURE, A_SDCARD, A_ANTCHECK, A_TUNEMODE, A_CABLECHECK, A_CALWIZ,
     A_TRACE0, A_TRACE3 = A_TRACE0 + 3, A_STORE0, A_STORE3 = A_STORE0 + 3,
     A_F0, A_FEND = A_F0 + F_N,                       /* set format (and channel by menu) */
     A_SM0 = A_FEND, A_SMEND = A_SM0 + 9,             /* Smith readout */
@@ -502,7 +502,7 @@ enum {
 #define SUB(m) (A_SUB + (m))
 static uint8_t menus[MN_N][MROWS] = {                /* MN_SDLOAD is filled from the card */
     [MN_HOME]    = { SUB(MN_WORK), SUB(MN_DISPLAY), SUB(MN_MARKER), SUB(MN_STIM), SUB(MN_CALMENU), SUB(MN_RECALL), SUB(MN_MEAS), SUB(MN_SD), SUB(MN_CONFIG), A_PAUSE },
-    [MN_WORK]    = { A_ANTCHECK, A_TUNEMODE, A_CABLECHECK, A_BACK },
+    [MN_WORK]    = { A_CALWIZ, A_ANTCHECK, A_TUNEMODE, A_CABLECHECK, A_BACK },
     [MN_DISPLAY] = { SUB(MN_TRACE), SUB(MN_F11), SUB(MN_F21), A_CHANNEL, SUB(MN_SCALE), SUB(MN_TD), SUB(MN_AVG), A_PORTZ, A_BACK },
     [MN_TRACE]   = { A_TRACE0, A_TRACE0 + 1, A_TRACE0 + 2, A_TRACE0 + 3, A_STORE0, A_STORE0 + 1, A_STORE0 + 2, A_STORE0 + 3, A_BACK },
     [MN_F11]     = { A_F0 + F_LOGMAG, A_F0 + F_PHASE, A_F0 + F_DELAY, SUB(MN_S11SM), A_F0 + F_SWR, A_F0 + F_R, A_F0 + F_X, A_F0 + F_Z, SUB(MN_F11B), A_BACK },
@@ -585,6 +585,7 @@ static int item_label(int a, char *b)
     if (a == A_ANTCHECK) { put_s(p, "ANTENNA CHECK"); return CK_NONE; }
     if (a == A_TUNEMODE) { put_s(p, "TUNE MODE"); return CK_NONE; }
     if (a == A_CABLECHECK) { put_s(p, "CABLE CHECK"); return CK_NONE; }
+    if (a == A_CALWIZ) { put_s(p, "CALIBRATE"); return CK_NONE; }
     if (a >= A_SUB && a < A_SUB_END) { put_s(p, sub_n[a - A_SUB]); return CK_NONE; }
     if (a >= A_STORE0 && a <= A_STORE3) {
         int k = a - A_STORE0; p = put_s(p, "STORE "); *p++ = (char)('A' + k); *p = 0;
@@ -1077,6 +1078,50 @@ static int cable_matched(void)               /* little reflection: a matched loa
     return c_abs(point_g(0, 0)) < 0.2f && c_abs(point_g(n / 2, 0)) < 0.2f && c_abs(point_g(n - 1, 0)) < 0.2f;
 }
 
+/* ---------- Guided calibration wizard (DipStick-style OSL) ----------
+ * Walks OPEN/SHORT/LOAD on port 1 with wrong-standard detection, then a
+ * reflection-only solve (cal_solve_osl). Calibrates the CURRENT sweep; a cal is
+ * valid for the range it was taken on. Mirrored by the `calwiz` console verb. */
+#define CW_DONE 3
+static uint8_t calwiz_step;                  /* 0..2 = CAL_OPEN/SHORT/LOAD, 3 = done */
+static char calwiz_msg[56];
+static const char *const calwiz_nm[3] = { "OPEN", "SHORT", "LOAD" };
+static cpx calwiz_raw(int which) { cpx a, b; cal_std_get(which, sweep_cfg.points / 2, &a, &b); return a; }
+static void calwiz_enter(void)
+{
+    cal_reset(); calwiz_step = CAL_OPEN; calwiz_msg[0] = 0;
+    mode = MODE_CALWIZ; sweep_running = 0; dirty |= D_FULL;
+}
+static void calwiz_exit(void) { mode = MODE_MAIN; sweep_running = 1; dirty |= D_FULL; }
+static int calwiz_measure(void)              /* 0 ok, 1 wrong standard, -1 fail */
+{
+    int which = calwiz_step;
+    if (which < CAL_OPEN || which > CAL_LOAD) return -1;
+    if (cal_measure(which) != 0) { put_s(calwiz_msg, "measurement failed"); return -1; }
+    cpx g = calwiz_raw(which); float m = c_abs(g);
+    if (which == CAL_LOAD) {
+        float mo = c_abs(calwiz_raw(CAL_OPEN));
+        if (mo > 0.01f && m > 0.5f * mo) { put_s(calwiz_msg, "that reads like an OPEN/SHORT, not a LOAD"); return 1; }
+    } else if (which == CAL_SHORT) {
+        float d = c_deg(g) - c_deg(calwiz_raw(CAL_OPEN));
+        while (d > 180) d -= 360;
+        while (d < -180) d += 360;
+        if (d < 0) d = -d;
+        if (d < 90) { put_s(calwiz_msg, "that does not look opposite the OPEN"); return 1; }
+    }
+    calwiz_msg[0] = 0; return 0;
+}
+static void calwiz_advance(void)
+{
+    int r = calwiz_measure();
+    if (r != 0) { dirty |= D_FULL; return; }
+    if (calwiz_step < CAL_LOAD) { calwiz_step++; dirty |= D_FULL; return; }
+    int s = cal_solve_osl();
+    put_s(calwiz_msg, s == 0 ? "calibrated" : s == -1 ? "need open, short and load" : "singular standards - check connections");
+    if (s == 0) calwiz_step = CW_DONE;
+    dirty |= D_FULL;
+}
+
 static float search_val(int i) { return fkind(tr_act) == K_RECT ? trace_val(tr_act, i) : c_abs(point_g(i, tr[tr_act].ch)); }
 static int marker_search(int want_min)               /* global max or min of the active trace */
 {
@@ -1302,6 +1347,7 @@ static void act(int a)
     case A_ANTCHECK: menu_open = 0; antcheck_enter(); return;
     case A_TUNEMODE: menu_open = 0; tune_enter(); return;
     case A_CABLECHECK: menu_open = 0; cable_enter(); return;
+    case A_CALWIZ: menu_open = 0; calwiz_enter(); return;
     case A_VERSION: menu_open = 0; info_show(); return;
     case A_FLIP: flipped ^= 1; madctl ^= 0xC0; lcd_cmd(0x36, &madctl, 1); dirty |= D_FULL; return;
     }
@@ -1689,6 +1735,25 @@ static void draw_cable(int full)
     fline(12, H - 20, "jog: coax type   hold left: back   tap: charts", &font_s, C_DIM, W);
 }
 
+static void draw_calwiz(int full)
+{
+    char s[64], *p;
+    if (full) lcd_fill(0, 0, W, H, C_BG);
+    ftext(12, 8, "CALIBRATION", &font_m, C_TEXT, C_BG, W);
+    fline(12, 34, "Reflection cal (OPEN/SHORT/LOAD) on the current sweep", &font_s, C_DIM, W);
+    if (calwiz_step < CW_DONE) {
+        p = put_s(s, "Step "); p = put_u(p, calwiz_step + 1, 1); put_s(p, " of 3: connect the");
+        fline(12, 64, s, &font_s, C_DIM, W);
+        fline(12, 90, calwiz_nm[calwiz_step], &font_l, 0xFFE0, W);
+        fline(12, 140, "to PORT 1, then hold jog RIGHT (or tap) to measure", &font_s, C_DIM, W);
+    } else {
+        fline(12, 90, "Calibrated", &font_l, 0x07E0, W);
+        fline(12, 140, "S11 corrected on this sweep; recalibrate if you change the range", &font_s, C_DIM, W);
+    }
+    fline(12, 178, calwiz_msg, &font_m, 0xF800, W);
+    fline(12, H - 20, "hold right: measure   hold left: cancel", &font_s, C_DIM, W);
+}
+
 /* ---------- MEASURE modes ----------
  * Our own derivations from circuit models, on the calibrated data. Rl is
  * the termination the S21 modes assume (both ports); port Z for L/C match.
@@ -1997,6 +2062,7 @@ static void touch_cal_point(uint16_t rx, uint16_t ry)
 }
 static void tap(int x, int y)
 {
+    if (mode == MODE_CALWIZ) { if (calwiz_step < CW_DONE) calwiz_advance(); else calwiz_exit(); return; }
     if (mode == MODE_INFO || mode == MODE_SAMPLES || mode == MODE_ANTCHECK || mode == MODE_TUNE || mode == MODE_CABLE) { mode = MODE_MAIN; dirty |= D_FULL; return; }
     if (mode == MODE_TTEST) { if (x >= W - 90 && y < 40) { mode = MODE_MAIN; dirty |= D_FULL; } return; }
     if (mode == MODE_GRID) {
@@ -2064,6 +2130,7 @@ static void nav_move(int d)
 }
 static void nav_hold(int d)
 {
+    if (mode == MODE_CALWIZ) { if (d > 0) { if (calwiz_step < CW_DONE) calwiz_advance(); else calwiz_exit(); } else calwiz_exit(); return; }
     if (mode == MODE_INFO || mode == MODE_TTEST || mode == MODE_SAMPLES || mode == MODE_ANTCHECK || mode == MODE_TUNE || mode == MODE_CABLE) { if (d < 0) { mode = MODE_MAIN; dirty |= D_FULL; } return; }
     if (mode == MODE_TCAL) { if (d < 0) { mode = MODE_MAIN; dirty |= D_FULL; say("touch cal cancelled", 3000); } return; }
     if (mode == MODE_GRID) { if (d > 0) grid_press(grid_sel); else grid_leave(); return; }
@@ -2157,6 +2224,7 @@ void ui_render_screen(void)                          /* the whole screen as it s
     else if (mode == MODE_ANTCHECK) draw_antcheck(1);
     else if (mode == MODE_TUNE) draw_tune(1);
     else if (mode == MODE_CABLE) draw_cable(1);
+    else if (mode == MODE_CALWIZ) draw_calwiz(1);
     else { dirty = D_FULL; render(); }
 }
 
@@ -2170,6 +2238,7 @@ static void render(void)
     if (mode == MODE_ANTCHECK) { draw_antcheck(d & D_FULL); return; }
     if (mode == MODE_TUNE) { draw_tune(d & D_FULL); return; }
     if (mode == MODE_CABLE) { draw_cable(d & D_FULL); return; }
+    if (mode == MODE_CALWIZ) { draw_calwiz(d & D_FULL); return; }
     td_drawing = 1;
     if (d & D_FULL) { lcd_fill(0, 0, W, H, C_BG); d |= D_LEGEND | D_GRAPH | D_READOUT | D_STATUS | D_MENU; }
     if (d & D_LEGEND) draw_legend();
@@ -2407,7 +2476,7 @@ static void cmd_display(int argc, char **argv)
 }
 static void print_ui(void)
 {
-    static const char *const mn[] = { "main", "grid", "touchcal", "touchtest", "version", "samples", "antcheck", "tune", "cable" };
+    static const char *const mn[] = { "main", "grid", "touchcal", "touchtest", "version", "samples", "antcheck", "tune", "cable", "calwiz" };
     if (mode == MODE_ANTCHECK) { ac_print_state(); return; }
     if (mode == MODE_TUNE) {
         con_puts("mode tune freq "); put_f((float)tune_freq / 1e6f, 6); con_puts(" MHz");
@@ -2416,6 +2485,11 @@ static void print_ui(void)
     }
     if (mode == MODE_CABLE) {
         con_puts("mode cable coax "); con_puts(coax_types[cable_coax].name); con_puts(" vf "); put_f(meas_vf, 2); con_puts("\r\n"); return;
+    }
+    if (mode == MODE_CALWIZ) {
+        con_puts("mode calwiz step "); con_puts(calwiz_step < CW_DONE ? calwiz_nm[calwiz_step] : "done");
+        if (calwiz_msg[0]) { con_puts(" ("); con_puts(calwiz_msg); con_putc(')'); }
+        con_puts("\r\n"); return;
     }
     con_puts("mode "); con_puts(mode == MODE_GRID ? (grid_kind == G_KEYPAD ? "keypad" : "bands") : mn[mode]);
     con_puts(" menu "); con_puts(menu_open ? menu_name[menu_id] : "closed");
@@ -2586,6 +2660,32 @@ void ui_command(int argc, char **argv)
         }
         con_puts("coax "); con_puts(coax_types[cable_coax].name); con_puts(" vf "); put_f(meas_vf, 2); con_puts("\r\n");
         if (mode == MODE_CABLE) { dirty |= D_GRAPH; if (ui_on && lcd_ready) render(); }
+        return;
+    }
+    if (streq(c, "calwiz")) {
+        if (argc >= 2 && streq(argv[1], "reset")) {
+            cal_reset(); calwiz_msg[0] = 0; calwiz_step = CAL_OPEN; con_puts("cal reset\r\n");
+            if (mode == MODE_CALWIZ && ui_on && lcd_ready) { dirty |= D_FULL; render(); }
+            return;
+        }
+        if (mode != MODE_CALWIZ) calwiz_enter();
+        if (argc >= 2) {
+            if (streq(argv[1], "done")) {
+                int s = cal_solve_osl();
+                con_puts(s == 0 ? "calibrated\r\n" : s == -1 ? "error: need open, short and load\r\n" : "error: singular standards\r\n");
+                if (s == 0) calwiz_step = CW_DONE;
+            } else {
+                int w = streq(argv[1], "open") ? CAL_OPEN : streq(argv[1], "short") ? CAL_SHORT : streq(argv[1], "load") ? CAL_LOAD : -1;
+                if (w < 0) { con_puts("usage: calwiz [open|short|load|done|reset]\r\n"); return; }
+                calwiz_step = (uint8_t)w;
+                int r = calwiz_measure();
+                if (r < 0) con_puts("error: measurement failed\r\n");
+                else if (r > 0) { con_puts("warning: "); con_puts(calwiz_msg); con_puts("\r\n"); }
+                else con_puts("ok\r\n");
+            }
+        }
+        print_ui();
+        if (ui_on && lcd_ready) render();
         return;
     }
     if (streq(c, "calkit")) {                        /* calkit [ideal|open c0 c1 c2 c3 delay|short l0 l1 l2 l3 delay|load r l delay|thru delay] */

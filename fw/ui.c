@@ -28,6 +28,7 @@
 #include "lcd.h"
 #include "bandplan.h"
 #include "antcheck.h"
+#include "coaxtypes.h"
 
 /* ---------- geometry and colours ---------- */
 #define GX0 40
@@ -170,7 +171,7 @@ static const char *const meas_name[MS_N] = { "off", "lc", "cable", "shuntlc", "s
 static uint8_t grid_values = 1, dot_grid, flipped;
 
 /* ---------- UI state ---------- */
-enum { MODE_MAIN, MODE_GRID, MODE_TCAL, MODE_TTEST, MODE_INFO, MODE_SAMPLES, MODE_ANTCHECK, MODE_TUNE };
+enum { MODE_MAIN, MODE_GRID, MODE_TCAL, MODE_TTEST, MODE_INFO, MODE_SAMPLES, MODE_ANTCHECK, MODE_TUNE, MODE_CABLE };
 enum { D_LEGEND = 1, D_GRAPH = 2, D_READOUT = 4, D_STATUS = 8, D_MENU = 16, D_FULL = 32 };
 static uint8_t ui_on, have_data, boot_done, mode;
 static uint16_t dirty;
@@ -480,7 +481,7 @@ enum {
     A_NONE, A_BACK,
     /* submenus: A_SUB + menu id */
     A_SUB = 2, A_SUB_END = A_SUB + MN_N,
-    A_PAUSE = A_SUB_END, A_RECALL, A_MEASURE, A_SDCARD, A_ANTCHECK, A_TUNEMODE,
+    A_PAUSE = A_SUB_END, A_RECALL, A_MEASURE, A_SDCARD, A_ANTCHECK, A_TUNEMODE, A_CABLECHECK,
     A_TRACE0, A_TRACE3 = A_TRACE0 + 3, A_STORE0, A_STORE3 = A_STORE0 + 3,
     A_F0, A_FEND = A_F0 + F_N,                       /* set format (and channel by menu) */
     A_SM0 = A_FEND, A_SMEND = A_SM0 + 9,             /* Smith readout */
@@ -501,7 +502,7 @@ enum {
 #define SUB(m) (A_SUB + (m))
 static uint8_t menus[MN_N][MROWS] = {                /* MN_SDLOAD is filled from the card */
     [MN_HOME]    = { SUB(MN_WORK), SUB(MN_DISPLAY), SUB(MN_MARKER), SUB(MN_STIM), SUB(MN_CALMENU), SUB(MN_RECALL), SUB(MN_MEAS), SUB(MN_SD), SUB(MN_CONFIG), A_PAUSE },
-    [MN_WORK]    = { A_ANTCHECK, A_TUNEMODE, A_BACK },
+    [MN_WORK]    = { A_ANTCHECK, A_TUNEMODE, A_CABLECHECK, A_BACK },
     [MN_DISPLAY] = { SUB(MN_TRACE), SUB(MN_F11), SUB(MN_F21), A_CHANNEL, SUB(MN_SCALE), SUB(MN_TD), SUB(MN_AVG), A_PORTZ, A_BACK },
     [MN_TRACE]   = { A_TRACE0, A_TRACE0 + 1, A_TRACE0 + 2, A_TRACE0 + 3, A_STORE0, A_STORE0 + 1, A_STORE0 + 2, A_STORE0 + 3, A_BACK },
     [MN_F11]     = { A_F0 + F_LOGMAG, A_F0 + F_PHASE, A_F0 + F_DELAY, SUB(MN_S11SM), A_F0 + F_SWR, A_F0 + F_R, A_F0 + F_X, A_F0 + F_Z, SUB(MN_F11B), A_BACK },
@@ -583,6 +584,7 @@ static int item_label(int a, char *b)
     if (a == A_BACK) { put_s(p, "< BACK"); return CK_NONE; }
     if (a == A_ANTCHECK) { put_s(p, "ANTENNA CHECK"); return CK_NONE; }
     if (a == A_TUNEMODE) { put_s(p, "TUNE MODE"); return CK_NONE; }
+    if (a == A_CABLECHECK) { put_s(p, "CABLE CHECK"); return CK_NONE; }
     if (a >= A_SUB && a < A_SUB_END) { put_s(p, sub_n[a - A_SUB]); return CK_NONE; }
     if (a >= A_STORE0 && a <= A_STORE3) {
         int k = a - A_STORE0; p = put_s(p, "STORE "); *p++ = (char)('A' + k); *p = 0;
@@ -1051,6 +1053,30 @@ static void tune_step(int d)
     tune_freq = (uint64_t)f; tune_reconfig(); tune_best = 1e9f; dirty |= D_FULL;
 }
 
+/* ---------- Cable Check (DipStick-style) ----------
+ * The engine's MS_CABLE mode already derives far-end state, length, Z0 and loss
+ * from a swept open/short measurement; this wraps it in a full-screen workflow
+ * with a coax velocity-factor picker. Mirrored by `cablecheck`/`coax`. */
+static uint8_t cable_coax;                   /* index into coax_types */
+static void cable_reconfig(void) { set_sweep_ui(500000, 60000000, sweep_cfg.points < 101 ? 201 : sweep_cfg.points); }
+static void cable_enter(void)
+{
+    meas_mode = MS_CABLE; meas_vf = coax_types[cable_coax].vf;
+    cable_reconfig();
+    mode = MODE_CABLE; sweep_running = 1; dirty |= D_FULL;
+}
+static void cable_coax_step(int d)
+{
+    cable_coax = (uint8_t)((cable_coax + d + coax_types_n) % coax_types_n);
+    meas_vf = coax_types[cable_coax].vf; dirty |= D_GRAPH;
+}
+static int cable_matched(void)               /* little reflection: a matched load or no cable */
+{
+    int n = sweep_cfg.points;
+    if (!have_data || n < 2) return 0;
+    return c_abs(point_g(0, 0)) < 0.2f && c_abs(point_g(n / 2, 0)) < 0.2f && c_abs(point_g(n - 1, 0)) < 0.2f;
+}
+
 static float search_val(int i) { return fkind(tr_act) == K_RECT ? trace_val(tr_act, i) : c_abs(point_g(i, tr[tr_act].ch)); }
 static int marker_search(int want_min)               /* global max or min of the active trace */
 {
@@ -1073,6 +1099,7 @@ static int marker_search_dir(int from, int dir, int want_min)   /* next peak (or
 static void touch_cal_start(void);
 static void render(void);
 static void draw_status(void);
+static int meas_lines(char ln[][96]);
 static void info_show(void);
 static void ttest_show(void);
 static void samples_show(void);
@@ -1274,6 +1301,7 @@ static void act(int a)
     case A_TOUCHTEST: menu_open = 0; ttest_show(); return;
     case A_ANTCHECK: menu_open = 0; antcheck_enter(); return;
     case A_TUNEMODE: menu_open = 0; tune_enter(); return;
+    case A_CABLECHECK: menu_open = 0; cable_enter(); return;
     case A_VERSION: menu_open = 0; info_show(); return;
     case A_FLIP: flipped ^= 1; madctl ^= 0xC0; lcd_cmd(0x36, &madctl, 1); dirty |= D_FULL; return;
     }
@@ -1634,6 +1662,33 @@ static void draw_tune(int full)
     fline(12, H - 20, "jog: move freq   hold left: back   tap: charts", &font_s, C_DIM, W);
 }
 
+static void draw_cable(int full)
+{
+    static uint8_t view = 0xFF;
+    char ln[6][96], s[80], *p;
+    if (full) { lcd_fill(0, 0, W, H, C_BG); view = 0xFF; }
+    p = put_s(s, "CABLE CHECK   "); p = put_s(p, coax_types[cable_coax].name); p = put_s(p, "   VF "); put_fx(p, meas_vf, 2);
+    fline(12, 8, s, &font_m, C_TEXT, W);
+    if (!cal_on || !cal_valid())
+        fline(12, 34, "Uncalibrated - calibrate OPEN/SHORT/LOAD at the port first", &font_s, 0xFFE0, W);
+    else lcd_fill(12, 34, W - 12, font_s.h, C_BG);
+    uint8_t v = !have_data ? 0 : cable_matched() ? 1 : 2;
+    if (view != v) { lcd_fill(0, 56, W, H - 78, C_BG); view = v; }
+    if (v == 0) {
+        fline(12, 120, "sweeping...", &font_l, C_DIM, W);
+    } else if (v == 1) {
+        fline(12, 66, "Matched load or no cable", &font_m, 0xFFE0, W);
+        fline(12, 98, "Connect a coax, far end OPEN or SHORTED", &font_s, C_DIM, W);
+    } else {
+        int n = meas_lines(ln);
+        for (int i = 0; i < 6; i++) {
+            if (i < n) fline(12, 58 + i * 24, ln[i], &font_s, i == 0 ? C_TEXT : C_DIM, W);
+            else lcd_fill(12, 58 + i * 24, W - 12, font_s.h, C_BG);
+        }
+    }
+    fline(12, H - 20, "jog: coax type   hold left: back   tap: charts", &font_s, C_DIM, W);
+}
+
 /* ---------- MEASURE modes ----------
  * Our own derivations from circuit models, on the calibrated data. Rl is
  * the termination the S21 modes assume (both ports); port Z for L/C match.
@@ -1942,7 +1997,7 @@ static void touch_cal_point(uint16_t rx, uint16_t ry)
 }
 static void tap(int x, int y)
 {
-    if (mode == MODE_INFO || mode == MODE_SAMPLES || mode == MODE_ANTCHECK || mode == MODE_TUNE) { mode = MODE_MAIN; dirty |= D_FULL; return; }
+    if (mode == MODE_INFO || mode == MODE_SAMPLES || mode == MODE_ANTCHECK || mode == MODE_TUNE || mode == MODE_CABLE) { mode = MODE_MAIN; dirty |= D_FULL; return; }
     if (mode == MODE_TTEST) { if (x >= W - 90 && y < 40) { mode = MODE_MAIN; dirty |= D_FULL; } return; }
     if (mode == MODE_GRID) {
         int cols = grid_cols(), cw = W / cols, ch = (H - 64) / 4;
@@ -1998,6 +2053,7 @@ static void nav_move(int d)
 {
     if (mode == MODE_ANTCHECK) { ac_target_step(d); return; }
     if (mode == MODE_TUNE) { tune_step(d); return; }
+    if (mode == MODE_CABLE) { cable_coax_step(d); return; }
     if (mode == MODE_GRID) {
         int n = grid_cells(), k = grid_sel;
         do { k = (k + d + n) % n; } while (!*grid_label(k));
@@ -2008,7 +2064,7 @@ static void nav_move(int d)
 }
 static void nav_hold(int d)
 {
-    if (mode == MODE_INFO || mode == MODE_TTEST || mode == MODE_SAMPLES || mode == MODE_ANTCHECK || mode == MODE_TUNE) { if (d < 0) { mode = MODE_MAIN; dirty |= D_FULL; } return; }
+    if (mode == MODE_INFO || mode == MODE_TTEST || mode == MODE_SAMPLES || mode == MODE_ANTCHECK || mode == MODE_TUNE || mode == MODE_CABLE) { if (d < 0) { mode = MODE_MAIN; dirty |= D_FULL; } return; }
     if (mode == MODE_TCAL) { if (d < 0) { mode = MODE_MAIN; dirty |= D_FULL; say("touch cal cancelled", 3000); } return; }
     if (mode == MODE_GRID) { if (d > 0) grid_press(grid_sel); else grid_leave(); return; }
     if (menu_open) { if (d > 0) menu_select(menu_sel); else act(A_BACK); }
@@ -2100,6 +2156,7 @@ void ui_render_screen(void)                          /* the whole screen as it s
     else if (mode == MODE_SAMPLES) samples_draw();
     else if (mode == MODE_ANTCHECK) draw_antcheck(1);
     else if (mode == MODE_TUNE) draw_tune(1);
+    else if (mode == MODE_CABLE) draw_cable(1);
     else { dirty = D_FULL; render(); }
 }
 
@@ -2112,6 +2169,7 @@ static void render(void)
     if (mode == MODE_GRID) { if (d & (D_FULL | D_MENU)) draw_grid(); return; }
     if (mode == MODE_ANTCHECK) { draw_antcheck(d & D_FULL); return; }
     if (mode == MODE_TUNE) { draw_tune(d & D_FULL); return; }
+    if (mode == MODE_CABLE) { draw_cable(d & D_FULL); return; }
     td_drawing = 1;
     if (d & D_FULL) { lcd_fill(0, 0, W, H, C_BG); d |= D_LEGEND | D_GRAPH | D_READOUT | D_STATUS | D_MENU; }
     if (d & D_LEGEND) draw_legend();
@@ -2349,12 +2407,15 @@ static void cmd_display(int argc, char **argv)
 }
 static void print_ui(void)
 {
-    static const char *const mn[] = { "main", "grid", "touchcal", "touchtest", "version", "samples", "antcheck", "tune" };
+    static const char *const mn[] = { "main", "grid", "touchcal", "touchtest", "version", "samples", "antcheck", "tune", "cable" };
     if (mode == MODE_ANTCHECK) { ac_print_state(); return; }
     if (mode == MODE_TUNE) {
         con_puts("mode tune freq "); put_f((float)tune_freq / 1e6f, 6); con_puts(" MHz");
         if (have_data) { cpx g = point_g(0, 0); con_puts(" swr "); put_f(ac_swr_of(g), 3); con_puts(" best "); put_f(tune_best, 3); }
         con_puts("\r\n"); return;
+    }
+    if (mode == MODE_CABLE) {
+        con_puts("mode cable coax "); con_puts(coax_types[cable_coax].name); con_puts(" vf "); put_f(meas_vf, 2); con_puts("\r\n"); return;
     }
     con_puts("mode "); con_puts(mode == MODE_GRID ? (grid_kind == G_KEYPAD ? "keypad" : "bands") : mn[mode]);
     con_puts(" menu "); con_puts(menu_open ? menu_name[menu_id] : "closed");
@@ -2487,6 +2548,44 @@ void ui_command(int argc, char **argv)
         if (z.im >= 0) { con_puts(" series L "); put_g(z.im / w); con_puts(" H\r\n"); }
         else { con_puts(" series C "); put_g(-1.0f / (w * z.im)); con_puts(" F\r\n"); }
         if (ui_on && lcd_ready) render();
+        return;
+    }
+    if (streq(c, "cablecheck")) {
+        meas_mode = MS_CABLE; meas_vf = coax_types[cable_coax].vf;
+        if (mode != MODE_CABLE) cable_enter(); else cable_reconfig();
+        uint8_t was = sweep_running; sweep_running = 0;
+        if (sweep_once() >= 0) have_data = 1;
+        sweep_running = was;
+        con_puts("coax "); con_puts(coax_types[cable_coax].name); con_puts(" vf "); put_f(meas_vf, 2);
+        if (!cal_on || !cal_valid()) con_puts(" (uncalibrated: calibrate open/short/load at the port first)");
+        con_puts("\r\n");
+        if (!have_data) con_puts("no data (resume a sweep)\r\n");
+        else if (cable_matched()) con_puts("matched load or no cable (connect a coax, far end open or short)\r\n");
+        else {
+            char ln[6][96]; int kk = meas_lines(ln);
+            for (int i = 0; i < kk; i++) {
+                for (const char *q = ln[i]; *q; q++) { char ch = *q; if (ch == OHM[0]) con_puts("ohm"); else if (ch == MU[0]) con_putc('u'); else if (ch == DEG[0]) con_puts("deg"); else con_putc(ch); }
+                con_puts("\r\n");
+            }
+        }
+        if (ui_on && lcd_ready) render();
+        return;
+    }
+    if (streq(c, "coax")) {
+        if (argc >= 2 && streq(argv[1], "list")) {
+            for (int k = 0; k < coax_types_n; k++) { con_puts(coax_types[k].name); con_putc(' '); put_f(coax_types[k].vf, 2); con_puts("\r\n"); }
+            return;
+        }
+        if (argc >= 3 && streq(argv[1], "vf")) {
+            float v; if (parse_num(argv[2], 1, &v) && v >= 0.1f && v <= 1) meas_vf = v;
+            else { con_puts("usage: coax vf <0.1-1>\r\n"); return; }
+        } else if (argc >= 2) {
+            int ci = coax_find(argv[1]);
+            if (ci < 0) { con_puts("error: no such coax (coax list)\r\n"); return; }
+            cable_coax = (uint8_t)ci; meas_vf = coax_types[ci].vf;
+        }
+        con_puts("coax "); con_puts(coax_types[cable_coax].name); con_puts(" vf "); put_f(meas_vf, 2); con_puts("\r\n");
+        if (mode == MODE_CABLE) { dirty |= D_GRAPH; if (ui_on && lcd_ready) render(); }
         return;
     }
     if (streq(c, "calkit")) {                        /* calkit [ideal|open c0 c1 c2 c3 delay|short l0 l1 l2 l3 delay|load r l delay|thru delay] */

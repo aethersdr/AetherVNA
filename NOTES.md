@@ -62,6 +62,19 @@ own probe firmware, and the licensed parts of the open NanoVNA V2 firmware.
   console verb. The workflows now live under a new `MN_WORK` (ANALYZER) submenu
   (the home menu was full at `MROWS`). Bench-proven on the LiteVNA 64 (console +
   screenshot); the best-seen resets on a frequency change.
+- **Flicker fix, 2026-12-14:** the workflow screens cleared the whole display on
+  every sweep (a `D_FULL` from `ac_recompute`/`tune_update`), so Tune Mode's fast
+  one-point sweep black-flashed. Now the full clear is entry-only; periodic
+  updates are `D_GRAPH` and each field repaints over itself (`fline()` clears just
+  its own tail); the content area clears only on a view transition.
+- **Stage 28 (Cable Check), 2026-12-14:** `MODE_CABLE` in `fw/ui.c` reuses the
+  engine's `MS_CABLE` math (far-end open/short, length at VF, Z0, one-way loss)
+  behind a full-screen workflow with a coax velocity-factor picker (`fw/coaxtypes.c`;
+  the jog cycles it) and a "matched load or no cable" guard (little reflection
+  across the band). `cablecheck` / `coax [list|<type>|vf <v>]` console verbs. The
+  path, picker, guard and rendering were checked on the LiteVNA 64; a real-coax
+  (open/short far end) measurement is a maintainer bench step. A dedicated
+  two-step open+short Coax Z0 (Z0 = sqrt(Zopen*Zshort)) is a possible follow-on.
 
 ## Hardware (public sources)
 

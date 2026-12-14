@@ -988,7 +988,7 @@ static void ac_recompute(void)
 {
     if (have_data) ac_compute(ac_gamma, ac_freqfn, sweep_cfg.points, 0, ac_target, &ac_res);
     else ac_res.have = 0;
-    dirty |= D_FULL;
+    dirty |= D_GRAPH;                            /* in-place field update, no full clear */
 }
 static void ac_sweep_fresh(void)                     /* one blocking sweep over the band, then compute */
 {
@@ -1035,7 +1035,7 @@ static void tune_update(void)                /* after a sweep: track the best SW
     if (!have_data) return;
     float s = ac_swr_of(point_g(0, 0));
     if (s < tune_best) tune_best = s;
-    dirty |= D_FULL;
+    dirty |= D_GRAPH;                            /* in-place field update, no full clear */
 }
 static void tune_enter(void)
 {
@@ -1546,60 +1546,72 @@ static void draw_readout(void)
     line_text(2, RY0 + RDY, b, C_DIM, xm);
 }
 
-static uint16_t ac_rating_color(int r) { return r >= 4 ? 0x07E0 : r == 3 ? 0xFFE0 : 0xF800; }
-static void draw_antcheck(void)
+/* Draw one text field and clear only its own tail (to `right`), so a live
+ * workflow screen updates in place without a full-screen clear (no flicker). */
+static void fline(int x, int y, const char *s, const font_t *f, uint16_t fg, int right)
 {
+    int e = ftext(x, y, s, f, fg, C_BG, right);
+    if (e < right) lcd_fill(e, y, right - e, f->h, C_BG);
+}
+static uint16_t ac_rating_color(int r) { return r >= 4 ? 0x07E0 : r == 3 ? 0xFFE0 : 0xF800; }
+static void draw_antcheck(int full)
+{
+    static uint8_t had = 0xFF;
     const ac_band_t *b = &ham_bands[ac_band];
     char s[96], *p;
-    lcd_fill(0, 0, W, H, C_BG);
+    if (full) { lcd_fill(0, 0, W, H, C_BG); had = 0xFF; }
     p = put_s(s, "ANTENNA CHECK   "); p = put_s(p, b->name); *p++ = ' ';
     for (const char *m = ac_mode_name[ac_segmode]; *m; m++) *p++ = (char)(*m >= 'a' && *m <= 'z' ? *m - 32 : *m);
     p = put_s(p, "  R"); put_u(p, ac_region, 1);
-    ftext(12, 8, s, &font_m, C_TEXT, C_BG, W);
+    fline(12, 8, s, &font_m, C_TEXT, W);
     p = put_s(s, "Target "); put_freq(p, ac_target);
-    ftext(12, 34, s, &font_s, C_DIM, C_BG, W);
+    fline(12, 34, s, &font_s, C_DIM, W);
+    if (had != ac_res.have) { lcd_fill(0, 52, W, H - 74, C_BG); had = ac_res.have; }
 
     if (!ac_res.have) {
-        ftext(12, 120, "sweeping...", &font_l, C_DIM, C_BG, W);
-        ftext(12, H - 20, "jog: move target   hold left: back   tap: charts", &font_s, C_DIM, C_BG, W);
+        fline(12, 120, "sweeping...", &font_l, C_DIM, W);
+        fline(12, H - 20, "jog: move target   hold left: back   tap: charts", &font_s, C_DIM, W);
         return;
     }
     uint16_t rc = ac_rating_color(ac_res.rating);
     p = put_s(s, "SWR "); if (ac_res.swr >= 999) put_s(p, "---"); else put_fx(p, ac_res.swr, 2);
-    ftext(12, 58, s, &font_l, rc, C_BG, W);
+    fline(12, 58, s, &font_l, rc, 290);
     for (int k = 0; k < 5; k++) lcd_fill(300 + k * 30, 64, 24, 24, k < ac_res.rating ? rc : C_BTN);
-    if (!ac_res.in_range) ftext(300, 96, "target off-band", &font_s, 0xF800, C_BG, W);
+    if (!ac_res.in_range) fline(300, 96, "target off-band", &font_s, 0xF800, W);
+    else lcd_fill(300, 96, W - 300, font_s.h, C_BG);
 
     p = put_s(s, "Z "); p = put_rx(p, c_mk(ac_res.r, ac_res.x), 1); p = put_s(p, " " OHM "   |Z| ");
     p = put_fx(p, ac_res.absz, 1); p = put_s(p, " " OHM "   RL "); p = put_fx(p, ac_res.rl, 1); put_s(p, " dB");
-    ftext(12, 118, s, &font_m, C_TEXT, C_BG, W);
+    fline(12, 118, s, &font_m, C_TEXT, W);
     p = put_s(s, "Best SWR "); p = put_fx(p, ac_res.minswr, 2); p = put_s(p, " at "); put_freq(p, ac_res.minswr_f);
-    ftext(12, 148, s, &font_s, C_DIM, C_BG, W);
+    fline(12, 148, s, &font_s, C_DIM, W);
     if (ac_res.bw_ok) {
         p = put_s(s, "2:1 bandwidth "); p = put_freq(p, ac_res.bw_hi - ac_res.bw_lo);
         p = put_s(p, "  ("); p = put_freq(p, ac_res.bw_lo); *p++ = '-'; p = put_freq(p, ac_res.bw_hi); *p++ = ')'; *p = 0;
     } else if (ac_res.bw_edge) put_s(s, "2:1 bandwidth: <=2:1 across the whole sweep");
     else put_s(s, "2:1 bandwidth: none in band");
-    ftext(12, 170, s, &font_s, C_DIM, C_BG, W);
+    fline(12, 170, s, &font_s, C_DIM, W);
     p = put_s(s, "Edge SWR "); p = put_fx(p, ac_res.edge_lo, 2); p = put_s(p, " / "); put_fx(p, ac_res.edge_hi, 2);
-    ftext(12, 192, s, &font_s, C_DIM, C_BG, W);
+    fline(12, 192, s, &font_s, C_DIM, W);
     const char *h = ac_res.hint == AC_HINT_SHORTEN ? "Resonance below target - SHORTEN the antenna"
                   : ac_res.hint == AC_HINT_LENGTHEN ? "Resonance above target - LENGTHEN the antenna"
                   : "Good match";
-    ftext(12, 224, h, &font_m, ac_res.hint == AC_HINT_GOOD ? 0x07E0 : 0xFFE0, C_BG, W);
-    ftext(12, H - 20, "jog: move target   hold left: back   tap: charts", &font_s, C_DIM, C_BG, W);
+    fline(12, 224, h, &font_m, ac_res.hint == AC_HINT_GOOD ? 0x07E0 : 0xFFE0, W);
+    fline(12, H - 20, "jog: move target   hold left: back   tap: charts", &font_s, C_DIM, W);
 }
 
-static void draw_tune(void)
+static void draw_tune(int full)
 {
+    static uint8_t had = 0xFF;
     char s[96], *p;
-    lcd_fill(0, 0, W, H, C_BG);
+    if (full) { lcd_fill(0, 0, W, H, C_BG); had = 0xFF; }
     ftext(12, 8, "TUNE MODE", &font_m, C_TEXT, C_BG, W);
     p = put_s(s, "Freq "); put_freq(p, tune_freq);
-    ftext(12, 34, s, &font_s, C_DIM, C_BG, W);
+    fline(12, 34, s, &font_s, C_DIM, W);
+    if (had != have_data) { lcd_fill(0, 52, W, H - 74, C_BG); had = have_data; }
     if (!have_data) {
-        ftext(12, 120, "measuring...", &font_l, C_DIM, C_BG, W);
-        ftext(12, H - 20, "jog: move freq   hold left: back   tap: charts", &font_s, C_DIM, C_BG, W);
+        fline(12, 120, "measuring...", &font_l, C_DIM, W);
+        fline(12, H - 20, "jog: move freq   hold left: back   tap: charts", &font_s, C_DIM, W);
         return;
     }
     cpx g = point_g(0, 0), z = g_to_z(g);
@@ -1608,18 +1620,18 @@ static void draw_tune(void)
     int rating = ac_rating(swr);
     uint16_t rc = ac_rating_color(rating);
     p = put_s(s, "SWR "); if (swr >= 999) put_s(p, "---"); else put_fx(p, swr, 2);
-    ftext(12, 58, s, &font_l, rc, C_BG, W);
+    fline(12, 58, s, &font_l, rc, 290);
     for (int k = 0; k < 5; k++) lcd_fill(300 + k * 30, 64, 24, 24, k < rating ? rc : C_BTN);
     p = put_s(s, "best "); if (tune_best >= 999) put_s(p, "---"); else put_fx(p, tune_best, 2);
-    ftext(300, 96, s, &font_s, C_DIM, C_BG, W);
+    fline(300, 96, s, &font_s, C_DIM, W);
     p = put_s(s, "Z "); p = put_rx(p, z, 1); p = put_s(p, " " OHM "   |Z| "); p = put_fx(p, c_abs(z), 1); put_s(p, " " OHM);
-    ftext(12, 118, s, &font_m, C_TEXT, C_BG, W);
+    fline(12, 118, s, &font_m, C_TEXT, W);
     p = put_s(s, "RL "); p = put_fx(p, -c_db(g), 1); p = put_s(p, " dB   Z phase "); p = put_sfx(p, c_deg(z), 1); p = put_s(p, DEG "   Q "); put_fx(p, q, 2);
-    ftext(12, 148, s, &font_s, C_DIM, C_BG, W);
+    fline(12, 148, s, &font_s, C_DIM, W);
     if (z.im >= 0) { p = put_s(s, "Reactance: series L "); put_eng(p, z.im / w, "H"); }
     else { p = put_s(s, "Reactance: series C "); put_eng(p, -1.0f / (w * z.im), "F"); }
-    ftext(12, 170, s, &font_s, C_DIM, C_BG, W);
-    ftext(12, H - 20, "jog: move freq   hold left: back   tap: charts", &font_s, C_DIM, C_BG, W);
+    fline(12, 170, s, &font_s, C_DIM, W);
+    fline(12, H - 20, "jog: move freq   hold left: back   tap: charts", &font_s, C_DIM, W);
 }
 
 /* ---------- MEASURE modes ----------
@@ -2086,8 +2098,8 @@ void ui_render_screen(void)                          /* the whole screen as it s
     else if (mode == MODE_INFO) info_show();
     else if (mode == MODE_TTEST) ttest_show();
     else if (mode == MODE_SAMPLES) samples_draw();
-    else if (mode == MODE_ANTCHECK) draw_antcheck();
-    else if (mode == MODE_TUNE) draw_tune();
+    else if (mode == MODE_ANTCHECK) draw_antcheck(1);
+    else if (mode == MODE_TUNE) draw_tune(1);
     else { dirty = D_FULL; render(); }
 }
 
@@ -2098,8 +2110,8 @@ static void render(void)
     td_prepare();                                    /* before any drawing: it uses the drawing's half of adc_buf as scratch */
     if (mode == MODE_TCAL || mode == MODE_INFO || mode == MODE_TTEST || mode == MODE_SAMPLES) return;
     if (mode == MODE_GRID) { if (d & (D_FULL | D_MENU)) draw_grid(); return; }
-    if (mode == MODE_ANTCHECK) { draw_antcheck(); return; }
-    if (mode == MODE_TUNE) { draw_tune(); return; }
+    if (mode == MODE_ANTCHECK) { draw_antcheck(d & D_FULL); return; }
+    if (mode == MODE_TUNE) { draw_tune(d & D_FULL); return; }
     td_drawing = 1;
     if (d & D_FULL) { lcd_fill(0, 0, W, H, C_BG); d |= D_LEGEND | D_GRAPH | D_READOUT | D_STATUS | D_MENU; }
     if (d & D_LEGEND) draw_legend();

@@ -969,6 +969,7 @@ static void grid_press(int k)
     else if (l[0] == 'E') { keypad_enter(1, 1); return; }
     dirty |= D_MENU;
 }
+static int cal_autoload(void);               /* per-range cal store (defined below) */
 /* ---------- Antenna Check (a DipStick-style guided workflow) ----------
  * A full-screen "pick a band, read the SWR" readout built on the existing
  * engine (calibrated point_g, the band plan and antcheck.c). It owns the whole
@@ -986,6 +987,7 @@ static void ac_reconfig_sweep(void)
 {
     const ac_band_t *b = &ham_bands[ac_band];
     set_sweep_ui(b->lo, b->hi, sweep_cfg.points < 51 ? 101 : sweep_cfg.points);
+    cal_autoload();                              /* a saved cal for this range, if any */
 }
 static void ac_recompute(void)
 {
@@ -1032,7 +1034,7 @@ static void ac_target_step(int d)
  * reactance as an L or C. Mirrored by the `tunemode` console verb. */
 static uint64_t tune_freq = 14250000;        /* Hz */
 static float    tune_best = 1e9f;            /* lowest SWR seen since entry/retune */
-static void tune_reconfig(void) { set_sweep_ui(tune_freq, tune_freq, 1); }
+static void tune_reconfig(void) { set_sweep_ui(tune_freq, tune_freq, 1); cal_autoload(); }
 static void tune_update(void)                /* after a sweep: track the best SWR */
 {
     if (!have_data) return;
@@ -1059,7 +1061,7 @@ static void tune_step(int d)
  * from a swept open/short measurement; this wraps it in a full-screen workflow
  * with a coax velocity-factor picker. Mirrored by `cablecheck`/`coax`. */
 static uint8_t cable_coax;                   /* index into coax_types */
-static void cable_reconfig(void) { set_sweep_ui(500000, 60000000, sweep_cfg.points < 101 ? 201 : sweep_cfg.points); }
+static void cable_reconfig(void) { set_sweep_ui(500000, 60000000, sweep_cfg.points < 101 ? 201 : sweep_cfg.points); cal_autoload(); }
 static void cable_enter(void)
 {
     meas_mode = MS_CABLE; meas_vf = coax_types[cable_coax].vf;
@@ -1076,6 +1078,30 @@ static int cable_matched(void)               /* little reflection: a matched loa
     int n = sweep_cfg.points;
     if (!have_data || n < 2) return 0;
     return c_abs(point_g(0, 0)) < 0.2f && c_abs(point_g(n / 2, 0)) < 0.2f && c_abs(point_g(n - 1, 0)) < 0.2f;
+}
+
+/* ---------- per-range calibration store (SD) ----------
+ * A cal is valid only for the sweep it was taken on, so each cal is saved to an
+ * SD file keyed by a hash of the range, and auto-loaded when a workflow sets a
+ * matching sweep. No card / no match is a graceful no-op. */
+static void cal_file_for_sweep(char *name)
+{
+    uint32_t c = 2166136261u;
+    uint64_t v[2] = { sweep_cfg.start, sweep_cfg.stop }; uint16_t pp = sweep_cfg.points;
+    const uint8_t *q = (const uint8_t *)v;
+    for (unsigned k = 0; k < sizeof v; k++) c = (c ^ q[k]) * 16777619u;
+    q = (const uint8_t *)&pp;
+    for (unsigned k = 0; k < sizeof pp; k++) c = (c ^ q[k]) * 16777619u;
+    static const char hx[] = "0123456789ABCDEF";
+    for (int i = 0; i < 8; i++) name[i] = hx[(c >> (28 - 4 * i)) & 15];
+    name[8] = '.'; name[9] = 'C'; name[10] = 'A'; name[11] = 'L'; name[12] = 0;
+}
+static int cal_autosave(void) { char nm[13]; cal_file_for_sweep(nm); return sd_save_cal_named(nm); }
+static int cal_autoload(void)
+{
+    if (cal_valid()) return 1;
+    char nm[13]; cal_file_for_sweep(nm);
+    return sd_load_cal(nm) == 0 && cal_valid();
 }
 
 /* ---------- Guided calibration wizard (DipStick-style OSL) ----------
@@ -1118,7 +1144,7 @@ static void calwiz_advance(void)
     if (calwiz_step < CAL_LOAD) { calwiz_step++; dirty |= D_FULL; return; }
     int s = cal_solve_osl();
     put_s(calwiz_msg, s == 0 ? "calibrated" : s == -1 ? "need open, short and load" : "singular standards - check connections");
-    if (s == 0) calwiz_step = CW_DONE;
+    if (s == 0) { calwiz_step = CW_DONE; if (cal_autosave() == 0) put_s(calwiz_msg, "calibrated and saved for this range"); }
     dirty |= D_FULL;
 }
 
@@ -1145,6 +1171,7 @@ static void touch_cal_start(void);
 static void render(void);
 static void draw_status(void);
 static int meas_lines(char ln[][96]);
+static int cal_autoload(void);
 static void info_show(void);
 static void ttest_show(void);
 static void samples_show(void);
@@ -1636,7 +1663,8 @@ static void draw_antcheck(int full)
     if (full) { lcd_fill(0, 0, W, H, C_BG); had = 0xFF; }
     p = put_s(s, "ANTENNA CHECK   "); p = put_s(p, b->name); *p++ = ' ';
     for (const char *m = ac_mode_name[ac_segmode]; *m; m++) *p++ = (char)(*m >= 'a' && *m <= 'z' ? *m - 32 : *m);
-    p = put_s(p, "  R"); put_u(p, ac_region, 1);
+    p = put_s(p, "  R"); p = put_u(p, ac_region, 1);
+    if (cal_on && cal_valid()) put_s(p, "  [CAL]");
     fline(12, 8, s, &font_m, C_TEXT, W);
     p = put_s(s, "Target "); put_freq(p, ac_target);
     fline(12, 34, s, &font_s, C_DIM, W);
@@ -1679,7 +1707,8 @@ static void draw_tune(int full)
     static uint8_t had = 0xFF;
     char s[96], *p;
     if (full) { lcd_fill(0, 0, W, H, C_BG); had = 0xFF; }
-    ftext(12, 8, "TUNE MODE", &font_m, C_TEXT, C_BG, W);
+    p = put_s(s, "TUNE MODE"); if (cal_on && cal_valid()) put_s(p, "   [CAL]");
+    fline(12, 8, s, &font_m, C_TEXT, W);
     p = put_s(s, "Freq "); put_freq(p, tune_freq);
     fline(12, 34, s, &font_s, C_DIM, W);
     if (had != have_data) { lcd_fill(0, 52, W, H - 74, C_BG); had = have_data; }
@@ -2668,12 +2697,14 @@ void ui_command(int argc, char **argv)
             if (mode == MODE_CALWIZ && ui_on && lcd_ready) { dirty |= D_FULL; render(); }
             return;
         }
+        if (argc >= 2 && streq(argv[1], "save")) { con_puts(cal_autosave() == 0 ? "cal saved to sd\r\n" : "error: cal save failed (card? no cal?)\r\n"); return; }
+        if (argc >= 2 && streq(argv[1], "recall")) { con_puts(cal_autoload() ? "cal loaded for this sweep\r\n" : "no saved cal for this sweep\r\n"); return; }
         if (mode != MODE_CALWIZ) calwiz_enter();
         if (argc >= 2) {
             if (streq(argv[1], "done")) {
                 int s = cal_solve_osl();
                 con_puts(s == 0 ? "calibrated\r\n" : s == -1 ? "error: need open, short and load\r\n" : "error: singular standards\r\n");
-                if (s == 0) calwiz_step = CW_DONE;
+                if (s == 0) { calwiz_step = CW_DONE; if (cal_autosave() == 0) con_puts("saved for this range\r\n"); }
             } else {
                 int w = streq(argv[1], "open") ? CAL_OPEN : streq(argv[1], "short") ? CAL_SHORT : streq(argv[1], "load") ? CAL_LOAD : -1;
                 if (w < 0) { con_puts("usage: calwiz [open|short|load|done|reset]\r\n"); return; }

@@ -87,6 +87,18 @@ own probe firmware, and the licensed parts of the open NanoVNA V2 firmware.
   detection, rendering and console parity bench-proven on the LiteVNA 64 (the same
   ~50 ohm load correctly tripped both wrong-standard warnings); a real OSL cal
   needs physical standards.
+- **Stage 30 (Per-range cal store, SD), 2026-12-14:** a cal is valid only for its
+  sweep, so each cal is saved to an SD file named by a FNV hash of the range
+  (`cal_file_for_sweep` in `fw/ui.c`), via new `sd_save_cal_named()` in `fw/sd.c`
+  (the existing `prepare()` forces `AETHER.CAL`, so a named variant was needed).
+  Workflows call `cal_autoload()` after each sweep reconfig; the wizard
+  `cal_autosave()`s on solve. Added OSL re-solve (`(have&7)==7 -> cal_solve_osl`)
+  to BOTH `sd_load_cal` and `store_recall` (they only re-solved full OSLT). A
+  `[CAL]` header indicator and `calwiz save`/`recall` verbs. **Bench-proven**:
+  calibrate 20m -> auto-save -> `cal reset` -> re-enter antcheck -> "Calibration:
+  applied" + `[CAL]`. Gotcha fixed: `calwiz load` was ambiguous (LOAD standard vs
+  SD load) -> SD load is now `calwiz recall`. (Test cals were bogus same-load-3x
+  and were deleted from the card afterward.)
 
 ## Hardware (public sources)
 

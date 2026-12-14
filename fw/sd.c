@@ -594,6 +594,28 @@ int sd_save_cal(int autoname, char *name)
     float tmv; if (cal_temp_get(&tmv) == 0) fw_bytes(&f, &tmv, sizeof tmv);   /* optional tail: the calibration's temperature, mV */
     return fw_close(&f, name);
 }
+/* Save the current calibration to a caller-chosen file name (for a per-range
+ * cal store); same format as sd_save_cal, without prepare's fixed naming. */
+int sd_save_cal_named(const char *name)
+{
+    uint64_t cs, ce; int cn;
+    if (cal_range(&cs, &ce, &cn) < 0) return -3;
+    if (fat_mount(0)) return -1;
+    fat_delete(name);
+    fw_t f; if (fw_open(&f)) return -2;
+    sweep_cfg_t s = sweep_cfg; s.start = cs; s.stop = ce; s.points = (uint16_t)cn;
+    uint8_t sz = sizeof s, have = cal_have, enh = cal_enhanced, on = cal_on;
+    fw_bytes(&f, cal_magic, 8); fw_bytes(&f, &sz, 1); fw_bytes(&f, &s, sizeof s);
+    fw_bytes(&f, &have, 1); fw_bytes(&f, &enh, 1); fw_bytes(&f, &on, 1);
+    for (int k = 0; k <= CAL_ISOLN; k++) if (have & (1u << k))
+        for (int i = 0; i < cn && !f.err; i++) {
+            cpx a, b; cal_std_get(k, i, &a, &b);
+            fw_bytes(&f, &a, sizeof a); fw_bytes(&f, &b, sizeof b);
+            if ((i & 31) == 0) service();
+        }
+    float tmv; if (cal_temp_get(&tmv) == 0) fw_bytes(&f, &tmv, sizeof tmv);
+    return fw_close(&f, name);
+}
 int sd_load_cal(const char *name)
 {
     sd_ok = 0;
@@ -615,7 +637,8 @@ int sd_load_cal(const char *name)
             cal_std_put(k, i, a, b);
         }
     float tmv; if (fr_bytes(&r, &tmv, sizeof tmv) == 0) cal_temp_set(tmv);   /* files without it: unknown */
-    if ((have & 15) == 15 && cal_solve() == 0) cal_on = on;
+    if ((have & 15) == 15) { if (cal_solve() == 0) cal_on = on; }
+    else if ((have & 7) == 7) { if (cal_solve_osl() == 0) cal_on = on; }    /* reflection-only (OSL) */
     return 0;
 }
 /* Root-directory names with this extension, newest numbers first is not guaranteed: directory order. */

@@ -155,7 +155,8 @@ int store_recall(int n)
             cal_std_put(k, i, a, b);
         }
     if (has_t && have) cal_temp_set(tmv);
-    if ((have & 15) == 15 && cal_solve() == 0) cal_on = on;
+    if ((have & 15) == 15) { if (cal_solve() == 0) cal_on = on; }
+    else if ((have & 7) == 7) { if (cal_solve_osl() == 0) cal_on = on; }
     ui_redraw_full();
     return refused;                                  /* 1: settings recalled, calibration refused */
 }

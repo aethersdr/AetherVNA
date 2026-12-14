@@ -56,6 +56,12 @@ own probe firmware, and the licensed parts of the open NanoVNA V2 firmware.
   `sweep_once()` first (`ac_sweep_fresh`); (2) a flat <=2:1 load was mislabelled
   "no 2:1 bandwidth" — now distinguished as "<=2:1 across the sweep" (`bw_edge`).
   Band-plan segment frequencies are still a Region-2 seed to review.
+- **Stage 27 (Tune Mode), 2026-12-14:** `MODE_TUNE` in `fw/ui.c` — one frequency
+  (a 1-point sweep at `tune_freq`), live, with a best-seen SWR mark, plus Z, |Z|,
+  return loss, Z phase, Q and the reactance as a series L or C; `tunemode [<MHz>]`
+  console verb. The workflows now live under a new `MN_WORK` (ANALYZER) submenu
+  (the home menu was full at `MROWS`). Bench-proven on the LiteVNA 64 (console +
+  screenshot); the best-seen resets on a frequency change.
 
 ## Hardware (public sources)
 

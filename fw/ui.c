@@ -170,7 +170,7 @@ static const char *const meas_name[MS_N] = { "off", "lc", "cable", "shuntlc", "s
 static uint8_t grid_values = 1, dot_grid, flipped;
 
 /* ---------- UI state ---------- */
-enum { MODE_MAIN, MODE_GRID, MODE_TCAL, MODE_TTEST, MODE_INFO, MODE_SAMPLES, MODE_ANTCHECK };
+enum { MODE_MAIN, MODE_GRID, MODE_TCAL, MODE_TTEST, MODE_INFO, MODE_SAMPLES, MODE_ANTCHECK, MODE_TUNE };
 enum { D_LEGEND = 1, D_GRAPH = 2, D_READOUT = 4, D_STATUS = 8, D_MENU = 16, D_FULL = 32 };
 static uint8_t ui_on, have_data, boot_done, mode;
 static uint16_t dirty;
@@ -474,13 +474,13 @@ static void line_text(int x, int y, const char *s, uint16_t fg, int xmax)
 /* ---------- menus ---------- */
 enum {
     MN_HOME, MN_DISPLAY, MN_TRACE, MN_F11, MN_F11B, MN_F11C, MN_S11SM, MN_F21, MN_F21B, MN_S21SM, MN_SCALE, MN_AVG,
-    MN_MARKER, MN_SELMK, MN_OPS, MN_STIM, MN_CFGSW, MN_CALMENU, MN_CAL, MN_CONFIG, MN_EXPERT, MN_SAVE, MN_RECALL, MN_SD, MN_SDLOAD, MN_MEAS, MN_TD, MN_TDWIN, MN_TXP, MN_KIT, MN_KITO, MN_KITS, MN_KITL, MN_EXPERT2, MN_BRIGHT, MN_N
+    MN_MARKER, MN_SELMK, MN_OPS, MN_STIM, MN_CFGSW, MN_CALMENU, MN_CAL, MN_CONFIG, MN_EXPERT, MN_SAVE, MN_RECALL, MN_SD, MN_SDLOAD, MN_MEAS, MN_TD, MN_TDWIN, MN_TXP, MN_KIT, MN_KITO, MN_KITS, MN_KITL, MN_EXPERT2, MN_BRIGHT, MN_WORK, MN_N
 };
 enum {
     A_NONE, A_BACK,
     /* submenus: A_SUB + menu id */
     A_SUB = 2, A_SUB_END = A_SUB + MN_N,
-    A_PAUSE = A_SUB_END, A_RECALL, A_MEASURE, A_SDCARD, A_ANTCHECK,
+    A_PAUSE = A_SUB_END, A_RECALL, A_MEASURE, A_SDCARD, A_ANTCHECK, A_TUNEMODE,
     A_TRACE0, A_TRACE3 = A_TRACE0 + 3, A_STORE0, A_STORE3 = A_STORE0 + 3,
     A_F0, A_FEND = A_F0 + F_N,                       /* set format (and channel by menu) */
     A_SM0 = A_FEND, A_SMEND = A_SM0 + 9,             /* Smith readout */
@@ -500,7 +500,8 @@ enum {
 };
 #define SUB(m) (A_SUB + (m))
 static uint8_t menus[MN_N][MROWS] = {                /* MN_SDLOAD is filled from the card */
-    [MN_HOME]    = { A_ANTCHECK, SUB(MN_DISPLAY), SUB(MN_MARKER), SUB(MN_STIM), SUB(MN_CALMENU), SUB(MN_RECALL), SUB(MN_MEAS), SUB(MN_SD), SUB(MN_CONFIG), A_PAUSE },
+    [MN_HOME]    = { SUB(MN_WORK), SUB(MN_DISPLAY), SUB(MN_MARKER), SUB(MN_STIM), SUB(MN_CALMENU), SUB(MN_RECALL), SUB(MN_MEAS), SUB(MN_SD), SUB(MN_CONFIG), A_PAUSE },
+    [MN_WORK]    = { A_ANTCHECK, A_TUNEMODE, A_BACK },
     [MN_DISPLAY] = { SUB(MN_TRACE), SUB(MN_F11), SUB(MN_F21), A_CHANNEL, SUB(MN_SCALE), SUB(MN_TD), SUB(MN_AVG), A_PORTZ, A_BACK },
     [MN_TRACE]   = { A_TRACE0, A_TRACE0 + 1, A_TRACE0 + 2, A_TRACE0 + 3, A_STORE0, A_STORE0 + 1, A_STORE0 + 2, A_STORE0 + 3, A_BACK },
     [MN_F11]     = { A_F0 + F_LOGMAG, A_F0 + F_PHASE, A_F0 + F_DELAY, SUB(MN_S11SM), A_F0 + F_SWR, A_F0 + F_R, A_F0 + F_X, A_F0 + F_Z, SUB(MN_F11B), A_BACK },
@@ -541,12 +542,12 @@ static const uint8_t menu_parent[MN_N] = {
     [MN_F11C] = MN_F11B, [MN_S11SM] = MN_F11, [MN_F21] = MN_DISPLAY, [MN_F21B] = MN_F21, [MN_S21SM] = MN_F21,
     [MN_SCALE] = MN_DISPLAY, [MN_AVG] = MN_DISPLAY, [MN_MARKER] = MN_HOME, [MN_SELMK] = MN_MARKER, [MN_OPS] = MN_MARKER,
     [MN_STIM] = MN_HOME, [MN_CFGSW] = MN_STIM, [MN_CALMENU] = MN_HOME, [MN_CAL] = MN_CALMENU, [MN_CONFIG] = MN_HOME,
-    [MN_EXPERT] = MN_CONFIG, [MN_SAVE] = MN_CALMENU, [MN_RECALL] = MN_HOME, [MN_SD] = MN_HOME, [MN_SDLOAD] = MN_SD, [MN_MEAS] = MN_HOME, [MN_TD] = MN_DISPLAY, [MN_TDWIN] = MN_TD, [MN_TXP] = MN_CFGSW, [MN_KIT] = MN_CAL, [MN_KITO] = MN_KIT, [MN_KITS] = MN_KIT, [MN_KITL] = MN_KIT, [MN_EXPERT2] = MN_EXPERT, [MN_BRIGHT] = MN_CONFIG,
+    [MN_EXPERT] = MN_CONFIG, [MN_SAVE] = MN_CALMENU, [MN_RECALL] = MN_HOME, [MN_SD] = MN_HOME, [MN_SDLOAD] = MN_SD, [MN_MEAS] = MN_HOME, [MN_TD] = MN_DISPLAY, [MN_TDWIN] = MN_TD, [MN_TXP] = MN_CFGSW, [MN_KIT] = MN_CAL, [MN_KITO] = MN_KIT, [MN_KITS] = MN_KIT, [MN_KITL] = MN_KIT, [MN_EXPERT2] = MN_EXPERT, [MN_BRIGHT] = MN_CONFIG, [MN_WORK] = MN_HOME,
 };
 static const char *const menu_name[MN_N] = {
     "home", "display", "trace", "format_s11", "format_s11_more", "format_s11_more2", "s11_smith", "format_s21",
     "format_s21_more", "s21_smith", "scale", "avg", "marker", "select_marker", "operations", "stimulus", "cfg_sweep",
-    "calibrate", "calibrate_standards", "config", "expert", "save", "recall", "sd_card", "sd_load", "measure", "transform", "window", "tx_power", "cal_kit", "kit_open", "kit_short", "kit_load", "expert_more", "brightness" };
+    "calibrate", "calibrate_standards", "config", "expert", "save", "recall", "sd_card", "sd_load", "measure", "transform", "window", "tx_power", "cal_kit", "kit_open", "kit_short", "kit_load", "expert_more", "brightness", "analyzer" };
 static const uint8_t avg_vals[8] = { AVG_AUTO, 1, 2, 4, 8, 16, 32, 64 };
 static uint8_t menu_open, menu_id, menu_sel;
 static char sd_files[8][13]; static int sd_nfiles; static uint8_t sd_autoname = 1;
@@ -577,10 +578,11 @@ static int item_label(int a, char *b)
     static const char *const sub_n[MN_N] = {
         "HOME", "DISPLAY", "TRACE", "FORMAT S11", ">MORE", ">MORE", "SMITH", "FORMAT S21", ">MORE", "SMITH",
         "SCALE", "AVG", "MARKER", "SELECT MK", "OPERATIONS", "STIMULUS", "CFG SWEEP", "CALIBRATE", "CALIBRATE",
-        "CONFIG", "EXPERT", "SAVE", "RECALL", "SD CARD", "LOAD", "MEASURE", "TRANSFORM", "WINDOW", "TX POWER", "CAL KIT", "OPEN", "SHORT", "LOAD", ">MORE", "BRIGHTNESS" };
+        "CONFIG", "EXPERT", "SAVE", "RECALL", "SD CARD", "LOAD", "MEASURE", "TRANSFORM", "WINDOW", "TX POWER", "CAL KIT", "OPEN", "SHORT", "LOAD", ">MORE", "BRIGHTNESS", "ANALYZER" };
     char *p = b; *p = 0;
     if (a == A_BACK) { put_s(p, "< BACK"); return CK_NONE; }
     if (a == A_ANTCHECK) { put_s(p, "ANTENNA CHECK"); return CK_NONE; }
+    if (a == A_TUNEMODE) { put_s(p, "TUNE MODE"); return CK_NONE; }
     if (a >= A_SUB && a < A_SUB_END) { put_s(p, sub_n[a - A_SUB]); return CK_NONE; }
     if (a >= A_STORE0 && a <= A_STORE3) {
         int k = a - A_STORE0; p = put_s(p, "STORE "); *p++ = (char)('A' + k); *p = 0;
@@ -1021,6 +1023,34 @@ static void ac_target_step(int d)
     ac_recompute();
 }
 
+/* ---------- Tune Mode (one frequency, live) ----------
+ * A single-point measurement repeated for adjusting a tuner, whip or match:
+ * big SWR with a best-seen mark, plus Z, |Z|, return loss, phase, Q and the
+ * reactance as an L or C. Mirrored by the `tunemode` console verb. */
+static uint64_t tune_freq = 14250000;        /* Hz */
+static float    tune_best = 1e9f;            /* lowest SWR seen since entry/retune */
+static void tune_reconfig(void) { set_sweep_ui(tune_freq, tune_freq, 1); }
+static void tune_update(void)                /* after a sweep: track the best SWR */
+{
+    if (!have_data) return;
+    float s = ac_swr_of(point_g(0, 0));
+    if (s < tune_best) tune_best = s;
+    dirty |= D_FULL;
+}
+static void tune_enter(void)
+{
+    tune_reconfig(); tune_best = 1e9f;
+    mode = MODE_TUNE; sweep_running = 1; dirty |= D_FULL;
+}
+static void tune_step(int d)
+{
+    uint64_t step = jog_step ? jog_step : 10000;   /* 10 kHz default */
+    int64_t f = (int64_t)tune_freq + (int64_t)d * (int64_t)step;
+    if (f < (int64_t)FREQ_MIN) f = FREQ_MIN;
+    if ((uint64_t)f > FREQ_MAX) f = FREQ_MAX;
+    tune_freq = (uint64_t)f; tune_reconfig(); tune_best = 1e9f; dirty |= D_FULL;
+}
+
 static float search_val(int i) { return fkind(tr_act) == K_RECT ? trace_val(tr_act, i) : c_abs(point_g(i, tr[tr_act].ch)); }
 static int marker_search(int want_min)               /* global max or min of the active trace */
 {
@@ -1243,6 +1273,7 @@ static void act(int a)
     case A_TOUCHCAL: menu_open = 0; touch_cal_start(); return;
     case A_TOUCHTEST: menu_open = 0; ttest_show(); return;
     case A_ANTCHECK: menu_open = 0; antcheck_enter(); return;
+    case A_TUNEMODE: menu_open = 0; tune_enter(); return;
     case A_VERSION: menu_open = 0; info_show(); return;
     case A_FLIP: flipped ^= 1; madctl ^= 0xC0; lcd_cmd(0x36, &madctl, 1); dirty |= D_FULL; return;
     }
@@ -1559,6 +1590,38 @@ static void draw_antcheck(void)
     ftext(12, H - 20, "jog: move target   hold left: back   tap: charts", &font_s, C_DIM, C_BG, W);
 }
 
+static void draw_tune(void)
+{
+    char s[96], *p;
+    lcd_fill(0, 0, W, H, C_BG);
+    ftext(12, 8, "TUNE MODE", &font_m, C_TEXT, C_BG, W);
+    p = put_s(s, "Freq "); put_freq(p, tune_freq);
+    ftext(12, 34, s, &font_s, C_DIM, C_BG, W);
+    if (!have_data) {
+        ftext(12, 120, "measuring...", &font_l, C_DIM, C_BG, W);
+        ftext(12, H - 20, "jog: move freq   hold left: back   tap: charts", &font_s, C_DIM, C_BG, W);
+        return;
+    }
+    cpx g = point_g(0, 0), z = g_to_z(g);
+    float swr = ac_swr_of(g), w = 2 * PI_F * (float)tune_freq;
+    float q = z.re != 0 ? (z.im < 0 ? -z.im : z.im) / z.re : 0;
+    int rating = ac_rating(swr);
+    uint16_t rc = ac_rating_color(rating);
+    p = put_s(s, "SWR "); if (swr >= 999) put_s(p, "---"); else put_fx(p, swr, 2);
+    ftext(12, 58, s, &font_l, rc, C_BG, W);
+    for (int k = 0; k < 5; k++) lcd_fill(300 + k * 30, 64, 24, 24, k < rating ? rc : C_BTN);
+    p = put_s(s, "best "); if (tune_best >= 999) put_s(p, "---"); else put_fx(p, tune_best, 2);
+    ftext(300, 96, s, &font_s, C_DIM, C_BG, W);
+    p = put_s(s, "Z "); p = put_rx(p, z, 1); p = put_s(p, " " OHM "   |Z| "); p = put_fx(p, c_abs(z), 1); put_s(p, " " OHM);
+    ftext(12, 118, s, &font_m, C_TEXT, C_BG, W);
+    p = put_s(s, "RL "); p = put_fx(p, -c_db(g), 1); p = put_s(p, " dB   Z phase "); p = put_sfx(p, c_deg(z), 1); p = put_s(p, DEG "   Q "); put_fx(p, q, 2);
+    ftext(12, 148, s, &font_s, C_DIM, C_BG, W);
+    if (z.im >= 0) { p = put_s(s, "Reactance: series L "); put_eng(p, z.im / w, "H"); }
+    else { p = put_s(s, "Reactance: series C "); put_eng(p, -1.0f / (w * z.im), "F"); }
+    ftext(12, 170, s, &font_s, C_DIM, C_BG, W);
+    ftext(12, H - 20, "jog: move freq   hold left: back   tap: charts", &font_s, C_DIM, C_BG, W);
+}
+
 /* ---------- MEASURE modes ----------
  * Our own derivations from circuit models, on the calibrated data. Rl is
  * the termination the S21 modes assume (both ports); port Z for L/C match.
@@ -1867,7 +1930,7 @@ static void touch_cal_point(uint16_t rx, uint16_t ry)
 }
 static void tap(int x, int y)
 {
-    if (mode == MODE_INFO || mode == MODE_SAMPLES || mode == MODE_ANTCHECK) { mode = MODE_MAIN; dirty |= D_FULL; return; }
+    if (mode == MODE_INFO || mode == MODE_SAMPLES || mode == MODE_ANTCHECK || mode == MODE_TUNE) { mode = MODE_MAIN; dirty |= D_FULL; return; }
     if (mode == MODE_TTEST) { if (x >= W - 90 && y < 40) { mode = MODE_MAIN; dirty |= D_FULL; } return; }
     if (mode == MODE_GRID) {
         int cols = grid_cols(), cw = W / cols, ch = (H - 64) / 4;
@@ -1922,6 +1985,7 @@ static void marker_step(int d)
 static void nav_move(int d)
 {
     if (mode == MODE_ANTCHECK) { ac_target_step(d); return; }
+    if (mode == MODE_TUNE) { tune_step(d); return; }
     if (mode == MODE_GRID) {
         int n = grid_cells(), k = grid_sel;
         do { k = (k + d + n) % n; } while (!*grid_label(k));
@@ -1932,7 +1996,7 @@ static void nav_move(int d)
 }
 static void nav_hold(int d)
 {
-    if (mode == MODE_INFO || mode == MODE_TTEST || mode == MODE_SAMPLES || mode == MODE_ANTCHECK) { if (d < 0) { mode = MODE_MAIN; dirty |= D_FULL; } return; }
+    if (mode == MODE_INFO || mode == MODE_TTEST || mode == MODE_SAMPLES || mode == MODE_ANTCHECK || mode == MODE_TUNE) { if (d < 0) { mode = MODE_MAIN; dirty |= D_FULL; } return; }
     if (mode == MODE_TCAL) { if (d < 0) { mode = MODE_MAIN; dirty |= D_FULL; say("touch cal cancelled", 3000); } return; }
     if (mode == MODE_GRID) { if (d > 0) grid_press(grid_sel); else grid_leave(); return; }
     if (menu_open) { if (d > 0) menu_select(menu_sel); else act(A_BACK); }
@@ -2023,6 +2087,7 @@ void ui_render_screen(void)                          /* the whole screen as it s
     else if (mode == MODE_TTEST) ttest_show();
     else if (mode == MODE_SAMPLES) samples_draw();
     else if (mode == MODE_ANTCHECK) draw_antcheck();
+    else if (mode == MODE_TUNE) draw_tune();
     else { dirty = D_FULL; render(); }
 }
 
@@ -2034,6 +2099,7 @@ static void render(void)
     if (mode == MODE_TCAL || mode == MODE_INFO || mode == MODE_TTEST || mode == MODE_SAMPLES) return;
     if (mode == MODE_GRID) { if (d & (D_FULL | D_MENU)) draw_grid(); return; }
     if (mode == MODE_ANTCHECK) { draw_antcheck(); return; }
+    if (mode == MODE_TUNE) { draw_tune(); return; }
     td_drawing = 1;
     if (d & D_FULL) { lcd_fill(0, 0, W, H, C_BG); d |= D_LEGEND | D_GRAPH | D_READOUT | D_STATUS | D_MENU; }
     if (d & D_LEGEND) draw_legend();
@@ -2079,6 +2145,7 @@ void ui_background(void)
         drawn_count = sweep_count; have_data = 1;
         if (mk_tracking) { mk[mk_act].idx = marker_search(search_min); mk[mk_act].on = 1; }
         if (mode == MODE_ANTCHECK) ac_recompute();
+        else if (mode == MODE_TUNE) tune_update();
         dirty |= D_GRAPH | D_LEGEND | D_READOUT | D_STATUS;
     }
     if (msg[0] && (int32_t)(msg_until - ms_ticks) <= 0) dirty |= D_STATUS;
@@ -2270,8 +2337,13 @@ static void cmd_display(int argc, char **argv)
 }
 static void print_ui(void)
 {
-    static const char *const mn[] = { "main", "grid", "touchcal", "touchtest", "version", "samples", "antcheck" };
+    static const char *const mn[] = { "main", "grid", "touchcal", "touchtest", "version", "samples", "antcheck", "tune" };
     if (mode == MODE_ANTCHECK) { ac_print_state(); return; }
+    if (mode == MODE_TUNE) {
+        con_puts("mode tune freq "); put_f((float)tune_freq / 1e6f, 6); con_puts(" MHz");
+        if (have_data) { cpx g = point_g(0, 0); con_puts(" swr "); put_f(ac_swr_of(g), 3); con_puts(" best "); put_f(tune_best, 3); }
+        con_puts("\r\n"); return;
+    }
     con_puts("mode "); con_puts(mode == MODE_GRID ? (grid_kind == G_KEYPAD ? "keypad" : "bands") : mn[mode]);
     con_puts(" menu "); con_puts(menu_open ? menu_name[menu_id] : "closed");
     if (mode == MODE_GRID) { con_puts(" selected \""); con_puts(grid_label(grid_sel)); con_putc('"'); }
@@ -2378,6 +2450,30 @@ void ui_command(int argc, char **argv)
         if (mode != MODE_ANTCHECK) antcheck_enter(); else ac_reconfig_sweep();
         ac_sweep_fresh();                            /* fresh data over the band before reporting */
         ac_print_report();
+        if (ui_on && lcd_ready) render();
+        return;
+    }
+    if (streq(c, "tunemode")) {
+        if (argc >= 2) {
+            float v;
+            if (parse_num(argv[1], 1e6f, &v) && v > 0) { tune_freq = (uint64_t)(v + 0.5f); tune_best = 1e9f; }
+            else { con_puts("usage: tunemode [<MHz>]\r\n"); return; }
+        }
+        if (mode != MODE_TUNE) tune_enter(); else tune_reconfig();
+        uint8_t was = sweep_running; sweep_running = 0;      /* one clean point at the frequency */
+        if (sweep_once() >= 0) have_data = 1;
+        sweep_running = was;
+        tune_update();
+        cpx g = point_g(0, 0), z = g_to_z(g);
+        float w = 2 * PI_F * (float)tune_freq, q = z.re != 0 ? (z.im < 0 ? -z.im : z.im) / z.re : 0;
+        con_puts("tune "); put_f((float)tune_freq / 1e6f, 6); con_puts(" MHz\r\n");
+        con_puts("swr "); put_f(ac_swr_of(g), 3); con_puts(" best "); put_f(tune_best, 3);
+        con_puts(" rating "); con_udec(ac_rating(ac_swr_of(g))); con_puts("/5\r\n");
+        con_puts("z "); put_f(z.re, 2); con_putc(' '); put_f(z.im, 2); con_puts(" ohm |z| "); put_f(c_abs(z), 2);
+        con_puts(" ohm rl "); put_f(-c_db(g), 2); con_puts(" dB\r\n");
+        con_puts("zphase "); put_f(c_deg(z), 1); con_puts(" deg q "); put_f(q, 2);
+        if (z.im >= 0) { con_puts(" series L "); put_g(z.im / w); con_puts(" H\r\n"); }
+        else { con_puts(" series C "); put_g(-1.0f / (w * z.im)); con_puts(" F\r\n"); }
         if (ui_on && lcd_ready) render();
         return;
     }

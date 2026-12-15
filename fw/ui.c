@@ -171,7 +171,7 @@ static const char *const meas_name[MS_N] = { "off", "lc", "cable", "shuntlc", "s
 static uint8_t grid_values = 1, dot_grid, flipped;
 
 /* ---------- UI state ---------- */
-enum { MODE_MAIN, MODE_GRID, MODE_TCAL, MODE_TTEST, MODE_INFO, MODE_SAMPLES, MODE_ANTCHECK, MODE_TUNE, MODE_CABLE, MODE_CALWIZ, MODE_COAXZ, MODE_MBAND };
+enum { MODE_MAIN, MODE_GRID, MODE_TCAL, MODE_TTEST, MODE_INFO, MODE_SAMPLES, MODE_ANTCHECK, MODE_TUNE, MODE_CABLE, MODE_CALWIZ, MODE_COAXZ, MODE_MBAND, MODE_ACOMPARE };
 enum { D_LEGEND = 1, D_GRAPH = 2, D_READOUT = 4, D_STATUS = 8, D_MENU = 16, D_FULL = 32 };
 static uint8_t ui_on, have_data, boot_done, mode;
 static uint16_t dirty;
@@ -481,7 +481,7 @@ enum {
     A_NONE, A_BACK,
     /* submenus: A_SUB + menu id */
     A_SUB = 2, A_SUB_END = A_SUB + MN_N,
-    A_PAUSE = A_SUB_END, A_RECALL, A_MEASURE, A_SDCARD, A_ANTCHECK, A_TUNEMODE, A_CABLECHECK, A_CALWIZ, A_COAXZ, A_MBAND,
+    A_PAUSE = A_SUB_END, A_RECALL, A_MEASURE, A_SDCARD, A_ANTCHECK, A_TUNEMODE, A_CABLECHECK, A_CALWIZ, A_COAXZ, A_MBAND, A_ACSAVE, A_ACOMPARE,
     A_TRACE0, A_TRACE3 = A_TRACE0 + 3, A_STORE0, A_STORE3 = A_STORE0 + 3,
     A_F0, A_FEND = A_F0 + F_N,                       /* set format (and channel by menu) */
     A_SM0 = A_FEND, A_SMEND = A_SM0 + 9,             /* Smith readout */
@@ -502,7 +502,7 @@ enum {
 #define SUB(m) (A_SUB + (m))
 static uint8_t menus[MN_N][MROWS] = {                /* MN_SDLOAD is filled from the card */
     [MN_HOME]    = { SUB(MN_WORK), SUB(MN_DISPLAY), SUB(MN_MARKER), SUB(MN_STIM), SUB(MN_CALMENU), SUB(MN_RECALL), SUB(MN_MEAS), SUB(MN_SD), SUB(MN_CONFIG), A_PAUSE },
-    [MN_WORK]    = { A_CALWIZ, A_ANTCHECK, A_TUNEMODE, A_CABLECHECK, A_COAXZ, A_MBAND, A_BACK },
+    [MN_WORK]    = { A_CALWIZ, A_ANTCHECK, A_TUNEMODE, A_CABLECHECK, A_COAXZ, A_MBAND, A_ACSAVE, A_ACOMPARE, A_BACK },
     [MN_DISPLAY] = { SUB(MN_TRACE), SUB(MN_F11), SUB(MN_F21), A_CHANNEL, SUB(MN_SCALE), SUB(MN_TD), SUB(MN_AVG), A_PORTZ, A_BACK },
     [MN_TRACE]   = { A_TRACE0, A_TRACE0 + 1, A_TRACE0 + 2, A_TRACE0 + 3, A_STORE0, A_STORE0 + 1, A_STORE0 + 2, A_STORE0 + 3, A_BACK },
     [MN_F11]     = { A_F0 + F_LOGMAG, A_F0 + F_PHASE, A_F0 + F_DELAY, SUB(MN_S11SM), A_F0 + F_SWR, A_F0 + F_R, A_F0 + F_X, A_F0 + F_Z, SUB(MN_F11B), A_BACK },
@@ -588,6 +588,8 @@ static int item_label(int a, char *b)
     if (a == A_CALWIZ) { put_s(p, "CALIBRATE"); return CK_NONE; }
     if (a == A_COAXZ) { put_s(p, "COAX Z0"); return CK_NONE; }
     if (a == A_MBAND) { put_s(p, "MULTI-BAND"); return CK_NONE; }
+    if (a == A_ACSAVE) { put_s(p, "SAVE RDG"); return CK_NONE; }
+    if (a == A_ACOMPARE) { put_s(p, "COMPARE"); return CK_NONE; }
     if (a >= A_SUB && a < A_SUB_END) { put_s(p, sub_n[a - A_SUB]); return CK_NONE; }
     if (a >= A_STORE0 && a <= A_STORE3) {
         int k = a - A_STORE0; p = put_s(p, "STORE "); *p++ = (char)('A' + k); *p = 0;
@@ -1223,6 +1225,40 @@ static void mband_scan_one(void)                  /* sweep the next band, store 
 }
 static void mband_group_step(int d) { mband_group = (uint8_t)((mband_group + d + MG_N) % MG_N); mband_build(); dirty |= D_FULL; }
 
+/* ---------- Saved-results compare (DipStick SAVE / COMPARE) ----------
+ * Save an Antenna Check SWR curve (downsampled to fit RAM), then overlay it
+ * under a fresh sweep of the same band. Mirrored by `acsave` / `accompare`. */
+#define ACSAVE_N 128
+static float acsave_swr[ACSAVE_N];
+static uint8_t acsave_band, acsave_valid;
+static void acsave_capture(void)             /* downsample the current sweep's SWR */
+{
+    int n = sweep_cfg.points;
+    for (int k = 0; k < ACSAVE_N; k++) {
+        int i = n > 1 ? k * (n - 1) / (ACSAVE_N - 1) : 0;
+        acsave_swr[k] = ac_swr_of(point_g(i, 0));
+    }
+    acsave_band = ac_band; acsave_valid = 1;
+}
+static void acsave_fresh(void)               /* sweep the current antcheck band, then save */
+{
+    ac_reconfig_sweep();
+    uint8_t was = sweep_running; sweep_running = 0;
+    if (sweep_once() >= 0) have_data = 1;
+    sweep_running = was;
+    acsave_capture();
+}
+static void accompare_enter(void)            /* fresh sweep of the saved band, show snapshot */
+{
+    if (!acsave_valid) return;
+    ac_band = acsave_band;
+    ac_reconfig_sweep();
+    uint8_t was = sweep_running; sweep_running = 0;
+    if (sweep_once() >= 0) have_data = 1;
+    sweep_running = was;
+    mode = MODE_ACOMPARE; dirty |= D_FULL;
+}
+
 static float search_val(int i) { return fkind(tr_act) == K_RECT ? trace_val(tr_act, i) : c_abs(point_g(i, tr[tr_act].ch)); }
 static int marker_search(int want_min)               /* global max or min of the active trace */
 {
@@ -1452,6 +1488,8 @@ static void act(int a)
     case A_CALWIZ: menu_open = 0; calwiz_enter(); return;
     case A_COAXZ: menu_open = 0; coaxz_enter(); return;
     case A_MBAND: menu_open = 0; mband_enter(); return;
+    case A_ACSAVE: menu_open = 0; acsave_fresh(); say("reading saved for compare", 3000); return;
+    case A_ACOMPARE: menu_open = 0; if (acsave_valid) accompare_enter(); else say("no saved reading (SAVE RDG first)", 3000); return;
     case A_VERSION: menu_open = 0; info_show(); return;
     case A_FLIP: flipped ^= 1; madctl ^= 0xC0; lcd_cmd(0x36, &madctl, 1); dirty |= D_FULL; return;
     }
@@ -1924,6 +1962,45 @@ static void draw_mband(int full)
     fline(12, H - 18, "jog: band group   hold left: back", &font_s, C_DIM, W);
 }
 
+static void draw_acompare(int full)
+{
+    char s[48], *p;
+    const ac_band_t *b = &ham_bands[acsave_band];
+    int x0 = 44, x1 = 312, yb = 430, yt = 80;
+    (void)full;
+    lcd_fill(0, 0, W, H, C_BG);
+    p = put_s(s, "COMPARE  "); put_s(p, b->name);
+    fline(12, 8, s, &font_m, C_TEXT, W);
+    fline(12, 36, "saved vs now (same band)", &font_s, C_DIM, W);
+    for (int sw = 1; sw <= 4; sw++) {
+        int y = yb - (sw - 1) * (yb - yt) / 3;
+        lcd_fill(x0, y, x1 - x0, 1, sw == 2 ? C_EDGE : C_GRID);
+        char bb[4]; put_u(bb, (uint64_t)sw, 1); ftext(22, y - 6, bb, &font_s, C_DIM, C_BG, x0);
+    }
+    int n = sweep_cfg.points;
+    for (int px = 0; px <= x1 - x0; px++) {
+        float fr = (float)px / (x1 - x0);
+        float ks = fr * (ACSAVE_N - 1); int si = (int)ks;
+        if (si > ACSAVE_N - 2) si = ACSAVE_N - 2;
+        float sv = acsave_swr[si] + (acsave_swr[si + 1] - acsave_swr[si]) * (ks - si);
+        if (sv < 1) sv = 1;
+        if (sv > 4) sv = 4;
+        lcd_fill(x0 + px, yb - (int)((sv - 1) / 3.0f * (yb - yt)), 2, 2, 0xFFE0);
+        if (have_data && n > 1) {
+            float kl = fr * (n - 1); int li = (int)kl;
+            if (li > n - 2) li = n - 2;
+            float a = ac_swr_of(point_g(li, 0)), c = ac_swr_of(point_g(li + 1, 0));
+            float lv = a + (c - a) * (kl - li);
+            if (lv < 1) lv = 1;
+            if (lv > 4) lv = 4;
+            lcd_fill(x0 + px, yb - (int)((lv - 1) / 3.0f * (yb - yt)), 2, 2, 0x07E0);
+        }
+        if ((px & 31) == 0) service();
+    }
+    fline(12, 446, "now: green    saved: amber", &font_s, C_DIM, W);
+    fline(12, H - 18, "hold right: re-measure   hold left: back", &font_s, C_DIM, W);
+}
+
 /* ---------- MEASURE modes ----------
  * Our own derivations from circuit models, on the calibrated data. Rl is
  * the termination the S21 modes assume (both ports); port Z for L/C match.
@@ -2234,7 +2311,7 @@ static void tap(int x, int y)
 {
     if (mode == MODE_CALWIZ) { if (calwiz_step < CW_DONE) calwiz_advance(); else calwiz_exit(); return; }
     if (mode == MODE_COAXZ) { if (coaxz_step < CZ_DONE) coaxz_do(); else { mode = MODE_MAIN; sweep_running = 1; dirty |= D_FULL; } return; }
-    if (mode == MODE_INFO || mode == MODE_SAMPLES || mode == MODE_ANTCHECK || mode == MODE_TUNE || mode == MODE_CABLE || mode == MODE_MBAND) { mode = MODE_MAIN; dirty |= D_FULL; return; }
+    if (mode == MODE_INFO || mode == MODE_SAMPLES || mode == MODE_ANTCHECK || mode == MODE_TUNE || mode == MODE_CABLE || mode == MODE_MBAND || mode == MODE_ACOMPARE) { mode = MODE_MAIN; dirty |= D_FULL; return; }
     if (mode == MODE_TTEST) { if (x >= W - 90 && y < 40) { mode = MODE_MAIN; dirty |= D_FULL; } return; }
     if (mode == MODE_GRID) {
         int cols = grid_cols(), cw = W / cols, ch = (H - 64) / 4;
@@ -2305,6 +2382,7 @@ static void nav_hold(int d)
     if (mode == MODE_CALWIZ) { if (d > 0) { if (calwiz_step < CW_DONE) calwiz_advance(); else calwiz_exit(); } else calwiz_exit(); return; }
     if (mode == MODE_COAXZ) { if (d > 0) { if (coaxz_step < CZ_DONE) coaxz_do(); else coaxz_enter(); } else { mode = MODE_MAIN; sweep_running = 1; dirty |= D_FULL; } return; }
     if (mode == MODE_MBAND) { if (d > 0) { mband_build(); dirty |= D_FULL; } else { mode = MODE_MAIN; sweep_running = 1; dirty |= D_FULL; } return; }
+    if (mode == MODE_ACOMPARE) { if (d > 0) accompare_enter(); else { mode = MODE_MAIN; sweep_running = 1; dirty |= D_FULL; } return; }
     if (mode == MODE_INFO || mode == MODE_TTEST || mode == MODE_SAMPLES || mode == MODE_ANTCHECK || mode == MODE_TUNE || mode == MODE_CABLE) { if (d < 0) { mode = MODE_MAIN; dirty |= D_FULL; } return; }
     if (mode == MODE_TCAL) { if (d < 0) { mode = MODE_MAIN; dirty |= D_FULL; say("touch cal cancelled", 3000); } return; }
     if (mode == MODE_GRID) { if (d > 0) grid_press(grid_sel); else grid_leave(); return; }
@@ -2401,6 +2479,7 @@ void ui_render_screen(void)                          /* the whole screen as it s
     else if (mode == MODE_CALWIZ) draw_calwiz(1);
     else if (mode == MODE_COAXZ) draw_coaxz(1);
     else if (mode == MODE_MBAND) draw_mband(1);
+    else if (mode == MODE_ACOMPARE) draw_acompare(1);
     else { dirty = D_FULL; render(); }
 }
 
@@ -2417,6 +2496,7 @@ static void render(void)
     if (mode == MODE_CALWIZ) { draw_calwiz(d & D_FULL); return; }
     if (mode == MODE_COAXZ) { draw_coaxz(d & D_FULL); return; }
     if (mode == MODE_MBAND) { draw_mband(d & D_FULL); return; }
+    if (mode == MODE_ACOMPARE) { draw_acompare(d & D_FULL); return; }
     td_drawing = 1;
     if (d & D_FULL) { lcd_fill(0, 0, W, H, C_BG); d |= D_LEGEND | D_GRAPH | D_READOUT | D_STATUS | D_MENU; }
     if (d & D_LEGEND) draw_legend();
@@ -2655,7 +2735,7 @@ static void cmd_display(int argc, char **argv)
 }
 static void print_ui(void)
 {
-    static const char *const mn[] = { "main", "grid", "touchcal", "touchtest", "version", "samples", "antcheck", "tune", "cable", "calwiz", "coaxz", "mband" };
+    static const char *const mn[] = { "main", "grid", "touchcal", "touchtest", "version", "samples", "antcheck", "tune", "cable", "calwiz", "coaxz", "mband", "acompare" };
     if (mode == MODE_ANTCHECK) { ac_print_state(); return; }
     if (mode == MODE_TUNE) {
         con_puts("mode tune freq "); put_f((float)tune_freq / 1e6f, 6); con_puts(" MHz");
@@ -2678,6 +2758,9 @@ static void print_ui(void)
     if (mode == MODE_MBAND) {
         con_puts("mode mband group "); con_puts(mband_group_name[mband_group]);
         con_puts(" scanned "); con_udec(mband_done); con_putc('/'); con_udec(mband_n); con_puts("\r\n"); return;
+    }
+    if (mode == MODE_ACOMPARE) {
+        con_puts("mode acompare band "); con_puts(ham_bands[acsave_band].name); con_puts("\r\n"); return;
     }
     con_puts("mode "); con_puts(mode == MODE_GRID ? (grid_kind == G_KEYPAD ? "keypad" : "bands") : mn[mode]);
     con_puts(" menu "); con_puts(menu_open ? menu_name[menu_id] : "closed");
@@ -2891,6 +2974,19 @@ void ui_command(int argc, char **argv)
         con_puts("coaxz step "); con_puts(coaxz_step == CZ_OPEN ? "open" : coaxz_step == CZ_SHORT ? "short" : "done");
         if (coaxz_step == CZ_DONE) { con_puts(" z0 "); put_f(coaxz_z0, 1); con_puts(" ohm"); }
         con_puts("\r\n");
+        if (ui_on && lcd_ready) render();
+        return;
+    }
+    if (streq(c, "acsave")) {
+        acsave_fresh();
+        con_puts("saved reading for "); con_puts(ham_bands[acsave_band].name); con_puts("\r\n");
+        if (ui_on && lcd_ready) render();
+        return;
+    }
+    if (streq(c, "accompare")) {
+        if (!acsave_valid) { con_puts("no saved reading (acsave first)\r\n"); return; }
+        accompare_enter();
+        con_puts("compare band "); con_puts(ham_bands[acsave_band].name); con_puts("\r\n");
         if (ui_on && lcd_ready) render();
         return;
     }

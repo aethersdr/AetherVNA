@@ -126,6 +126,20 @@ own probe firmware, and the licensed parts of the open NanoVNA V2 firmware.
   orientation-independent); `tcal_pt` moved to portrait corners. The panel
   primitives only pass coordinates to the controller, so this was a geometry +
   MADCTL change, not a driver rewrite.
+- **Stage 34 (Saved-results compare), 2026-12-14:** `MODE_ACOMPARE` in `fw/ui.c`.
+  `acsave` downsamples the current Antenna Check SWR to `acsave_swr[128]` (512 B;
+  BSS is tight, so no full-trace buffer) + the band; `accompare` takes one fresh
+  sweep of that band and draws a portrait SWR chart (1..4, 2:1 line) overlaying
+  the saved curve (amber dots) under the live sweep (green), a before/after-trim
+  snapshot (hold right re-measures). `acsave` / `accompare` console verbs.
+  Bench-proven: on the ~50 ohm load both curves sit at SWR~1 (overlap); a real
+  antenna trimmed between save and compare would separate them. One in-RAM slot;
+  SD-persisted multiple readings are a follow-on.
+- **config save / bootloader quirk (2026-12-14):** `config save` (flash write of
+  the config sector) stalled USB enough that the unit reset into the ZeenKo
+  bootloader; the config DID persist (touch cal survived) and `flash.py --no-wait`
+  from the bootloader recovered the app. Pre-existing `config_save` fragility (not
+  touched by this work); save works, recovery is rough. Flagged, not chased.
 
 ## Hardware (public sources)
 

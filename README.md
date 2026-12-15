@@ -78,7 +78,9 @@ See [`NOTES.md`](NOTES.md) for decisions, sources, findings and recovery.
 | 30: Per-range calibration store (SD): the wizard auto-saves each cal to an SD file keyed by a hash of the sweep range, and a workflow auto-loads the matching cal when it sets its sweep (OSL re-solve added to the SD and flash loaders); a `[CAL]` indicator and `calwiz save`/`recall` | Done; save→reset→auto-load round-trip bench-proven on a LiteVNA 64 with an SD card |
 | 31: Coax Z0 (two-step): measure the cable far-end OPEN then SHORT; Z0 = sqrt(Zopen x Zshort), averaged across the sweep, no length or VF needed; `coaxz [open\|short\|reset]` console verb | Done; computation bench-proven on a LiteVNA 64 (Z0 49.8 ohm on a 50 ohm load; a real two-step needs a cable) |
 | 32: Multi-band scan: best SWR + frequency and a rating in every band of a group (HF / VHF+UHF / all), scanned progressively, auto-loading any saved cal per band; `mbandscan [hf\|vhf\|all]` console verb | Done; scan, table and grouping bench-proven on a LiteVNA 64 |
-| Later: more DipStick-style workflows (saved-results compare); chart polish; VF-from-length in Coax Z0; open/short level check above 1 GHz, the near-integer MAX2871 states, validating the temperature correction | Planned |
+| 33: Portrait UI (320x480, ports up): the whole display rotated to portrait (MADCTL 0x48), main chart UI re-based from the geometry constants, the 7 workflow screens re-laid-out DipStick-style in AetherVNA's own chrome; touch re-cal for portrait | Done; orientation and all screens confirmed on a LiteVNA 64 |
+| 34: Saved-results compare: SAVE an Antenna Check SWR curve, then COMPARE overlays it (amber) under a fresh live sweep (green) of the same band on an SWR chart, for before/after a trim; `acsave`/`accompare` console verbs | Done; chart and overlay bench-proven on a LiteVNA 64 |
+| Later: chart polish; VF-from-length in Coax Z0; multiple saved readings (SD); open/short level check above 1 GHz, the near-integer MAX2871 states, validating the temperature correction | Planned |
 
 ## Build and flash
 
@@ -111,6 +113,7 @@ commands follow NanoVNA-D so existing tools can drive it:
 | `calwiz [open\|short\|load\|done\|reset\|save\|recall]` | guided OSL reflection calibration of the current sweep (wrong-standard detection); `save`/`recall` the per-range cal to/from SD |
 | `coaxz [open\|short\|reset]` | Coax Z0 by the two-step open/short method; prints Z0 (sqrt(Zopen x Zshort)) |
 | `mbandscan [hf\|vhf\|all]` | Multi-band scan: best SWR + frequency and a rating in every band of the group |
+| `acsave`, `accompare` | save the current Antenna Check SWR curve, then overlay saved-vs-now on the same band |
 | `flags` | per point: tuned frequency, reference level, ok/clip/lowref/range/missed (conversions lost in every recapture) |
 | `gain [auto\|0..3]`, `avg [auto\|n]`, `retune [0\|1]`, `bracket [0\|1]`, `settle`, `tsettle`, `power [0-3]`, `split [Hz]`, `tcxo [Hz]`, `time [YYYYMMDDhhmmss]` | measurement and clock settings |
 | `info`, `version`, `vbat`, `temp`, `jog`, `touch` | identity, state (with the capture timing revision and recaptures), battery, MCU temperature sensor (mV), inputs |

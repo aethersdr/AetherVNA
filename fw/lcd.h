@@ -4,8 +4,8 @@
 #include <stdint.h>
 #include "fonts.h"
 
-#define W 480
-#define H 320
+#define W 320
+#define H 480
 
 /* No framebuffer: drawing goes through adc_buf, between captures. */
 #define BUF ((uint16_t *)adc_buf)

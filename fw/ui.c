@@ -32,21 +32,21 @@
 
 /* ---------- geometry and colours ---------- */
 #define GX0 40
-#define GX1 480                                      /* exclusive */
-#define GW  (GX1 - GX0)
+#define GX1 320                                      /* exclusive (= W) */
+#define GW  (GX1 - GX0)                              /* 280 */
 #define GY0 26
-#define DIV_PX 32
+#define DIV_PX 44
 #define NDIV 8
-#define GY1 (GY0 + NDIV * DIV_PX)                    /* exclusive */
-#define XDIV_PX 44
-#define SCX (GX0 + GW / 2)                           /* Smith centre and radius */
-#define SCY (GY0 + NDIV * DIV_PX / 2)
-#define SR  127
-#define MX  384                                      /* menu panel: x MX..W-1 */
+#define GY1 (GY0 + NDIV * DIV_PX)                    /* 378, exclusive */
+#define XDIV_PX 40
+#define SCX (GX0 + GW / 2)                           /* 180, Smith centre and radius */
+#define SCY (GY0 + NDIV * DIV_PX / 2)                /* 202 */
+#define SR  130
+#define MX  224                                      /* menu panel: x MX..W-1 (96 wide) */
 #define MROW 32
 #define MROWS 10
-#define RY0 (GY1 + 1)                                /* readout lines */
-#define RDY 12
+#define RY0 (GY1 + 1)                                /* 379, readout lines */
+#define RDY 14
 #define STRIP 16                                     /* graph columns per strip: 8 KB of adc_buf, the rest holds the time domain */
 
 #define C_BG    0x0000
@@ -1160,13 +1160,13 @@ static int calwiz_measure(void)              /* 0 ok, 1 wrong standard, -1 fail 
     cpx g = calwiz_raw(which); float m = c_abs(g);
     if (which == CAL_LOAD) {
         float mo = c_abs(calwiz_raw(CAL_OPEN));
-        if (mo > 0.01f && m > 0.5f * mo) { put_s(calwiz_msg, "that reads like an OPEN/SHORT, not a LOAD"); return 1; }
+        if (mo > 0.01f && m > 0.5f * mo) { put_s(calwiz_msg, "looks like OPEN/SHORT, not LOAD"); return 1; }
     } else if (which == CAL_SHORT) {
         float d = c_deg(g) - c_deg(calwiz_raw(CAL_OPEN));
         while (d > 180) d -= 360;
         while (d < -180) d += 360;
         if (d < 0) d = -d;
-        if (d < 90) { put_s(calwiz_msg, "that does not look opposite the OPEN"); return 1; }
+        if (d < 90) { put_s(calwiz_msg, "not opposite the OPEN"); return 1; }
     }
     calwiz_msg[0] = 0; return 0;
 }
@@ -1176,8 +1176,8 @@ static void calwiz_advance(void)
     if (r != 0) { dirty |= D_FULL; return; }
     if (calwiz_step < CAL_LOAD) { calwiz_step++; dirty |= D_FULL; return; }
     int s = cal_solve_osl();
-    put_s(calwiz_msg, s == 0 ? "calibrated" : s == -1 ? "need open, short and load" : "singular standards - check connections");
-    if (s == 0) { calwiz_step = CW_DONE; if (cal_autosave() == 0) put_s(calwiz_msg, "calibrated and saved for this range"); }
+    put_s(calwiz_msg, s == 0 ? "calibrated" : s == -1 ? "need open, short and load" : "singular - check connections");
+    if (s == 0) { calwiz_step = CW_DONE; if (cal_autosave() == 0) put_s(calwiz_msg, "calibrated and saved"); }
     dirty |= D_FULL;
 }
 
@@ -1732,51 +1732,61 @@ static void fline(int x, int y, const char *s, const font_t *f, uint16_t fg, int
     if (e < right) lcd_fill(e, y, right - e, f->h, C_BG);
 }
 static uint16_t ac_rating_color(int r) { return r >= 4 ? 0x07E0 : r == 3 ? 0xFFE0 : 0xF800; }
+/* a row of five rating squares, left-aligned (portrait layout) */
+static void rating_row(int y, int rating, uint16_t rc) { for (int k = 0; k < 5; k++) lcd_fill(12 + k * 40, y, 30, 22, k < rating ? rc : C_BTN); }
 static void draw_antcheck(int full)
 {
     static uint8_t had = 0xFF;
     const ac_band_t *b = &ham_bands[ac_band];
     char s[96], *p;
     if (full) { lcd_fill(0, 0, W, H, C_BG); had = 0xFF; }
-    p = put_s(s, "ANTENNA CHECK   "); p = put_s(p, b->name); *p++ = ' ';
+    fline(12, 8, "ANTENNA CHECK", &font_m, C_TEXT, W);
+    p = put_s(s, b->name); *p++ = ' ';
     for (const char *m = ac_mode_name[ac_segmode]; *m; m++) *p++ = (char)(*m >= 'a' && *m <= 'z' ? *m - 32 : *m);
-    p = put_s(p, "  R"); p = put_u(p, ac_region, 1);
-    if (cal_on && cal_valid()) put_s(p, "  [CAL]");
-    fline(12, 8, s, &font_m, C_TEXT, W);
+    p = put_s(p, "   R"); p = put_u(p, ac_region, 1);
+    if (cal_on && cal_valid()) put_s(p, "   [CAL]");
+    fline(12, 36, s, &font_m, C_DIM, W);
     p = put_s(s, "Target "); put_freq(p, ac_target);
-    fline(12, 34, s, &font_s, C_DIM, W);
-    if (had != ac_res.have) { lcd_fill(0, 52, W, H - 74, C_BG); had = ac_res.have; }
+    fline(12, 64, s, &font_s, C_DIM, W);
+    if (had != ac_res.have) { lcd_fill(0, 86, W, H - 106, C_BG); had = ac_res.have; }
 
     if (!ac_res.have) {
-        fline(12, 120, "sweeping...", &font_l, C_DIM, W);
-        fline(12, H - 20, "jog: move target   hold left: back   tap: charts", &font_s, C_DIM, W);
+        fline(12, 150, "sweeping...", &font_l, C_DIM, W);
+        fline(12, H - 18, "jog: move target   hold left: back", &font_s, C_DIM, W);
         return;
     }
     uint16_t rc = ac_rating_color(ac_res.rating);
     p = put_s(s, "SWR "); if (ac_res.swr >= 999) put_s(p, "---"); else put_fx(p, ac_res.swr, 2);
-    fline(12, 58, s, &font_l, rc, 290);
-    for (int k = 0; k < 5; k++) lcd_fill(300 + k * 30, 64, 24, 24, k < ac_res.rating ? rc : C_BTN);
-    if (!ac_res.in_range) fline(300, 96, "target off-band", &font_s, 0xF800, W);
-    else lcd_fill(300, 96, W - 300, font_s.h, C_BG);
+    fline(12, 92, s, &font_l, rc, W);
+    rating_row(136, ac_res.rating, rc);
+    if (!ac_res.in_range) fline(12, 166, "target off-band", &font_s, 0xF800, W);
+    else lcd_fill(12, 166, W - 12, font_s.h, C_BG);
 
-    p = put_s(s, "Z "); p = put_rx(p, c_mk(ac_res.r, ac_res.x), 1); p = put_s(p, " " OHM "   |Z| ");
-    p = put_fx(p, ac_res.absz, 1); p = put_s(p, " " OHM "   RL "); p = put_fx(p, ac_res.rl, 1); put_s(p, " dB");
-    fline(12, 118, s, &font_m, C_TEXT, W);
+    p = put_s(s, "Z "); p = put_rx(p, c_mk(ac_res.r, ac_res.x), 1); put_s(p, " " OHM);
+    fline(12, 192, s, &font_m, C_TEXT, W);
+    p = put_s(s, "|Z| "); p = put_fx(p, ac_res.absz, 1); p = put_s(p, " " OHM "    RL "); p = put_fx(p, ac_res.rl, 1); put_s(p, " dB");
+    fline(12, 220, s, &font_s, C_DIM, W);
     p = put_s(s, "Best SWR "); p = put_fx(p, ac_res.minswr, 2); p = put_s(p, " at "); put_freq(p, ac_res.minswr_f);
-    fline(12, 148, s, &font_s, C_DIM, W);
+    fline(12, 244, s, &font_s, C_DIM, W);
     if (ac_res.bw_ok) {
-        p = put_s(s, "2:1 bandwidth "); p = put_freq(p, ac_res.bw_hi - ac_res.bw_lo);
-        p = put_s(p, "  ("); p = put_freq(p, ac_res.bw_lo); *p++ = '-'; p = put_freq(p, ac_res.bw_hi); *p++ = ')'; *p = 0;
-    } else if (ac_res.bw_edge) put_s(s, "2:1 bandwidth: <=2:1 across the whole sweep");
-    else put_s(s, "2:1 bandwidth: none in band");
-    fline(12, 170, s, &font_s, C_DIM, W);
+        p = put_s(s, "2:1 BW "); p = put_freq(p, ac_res.bw_hi - ac_res.bw_lo);
+        p = put_s(p, " ("); p = put_freq(p, ac_res.bw_lo); *p++ = '-'; p = put_freq(p, ac_res.bw_hi); *p++ = ')'; *p = 0;
+    } else if (ac_res.bw_edge) put_s(s, "2:1 BW: <=2:1 across the sweep");
+    else put_s(s, "2:1 BW: none in band");
+    fline(12, 268, s, &font_s, C_DIM, W);
     p = put_s(s, "Edge SWR "); p = put_fx(p, ac_res.edge_lo, 2); p = put_s(p, " / "); put_fx(p, ac_res.edge_hi, 2);
-    fline(12, 192, s, &font_s, C_DIM, W);
-    const char *h = ac_res.hint == AC_HINT_SHORTEN ? "Resonance below target - SHORTEN the antenna"
-                  : ac_res.hint == AC_HINT_LENGTHEN ? "Resonance above target - LENGTHEN the antenna"
-                  : "Good match";
-    fline(12, 224, h, &font_m, ac_res.hint == AC_HINT_GOOD ? 0x07E0 : 0xFFE0, W);
-    fline(12, H - 20, "jog: move target   hold left: back   tap: charts", &font_s, C_DIM, W);
+    fline(12, 292, s, &font_s, C_DIM, W);
+    if (ac_res.hint == AC_HINT_SHORTEN) {
+        fline(12, 330, "Resonance below target:", &font_m, 0xFFE0, W);
+        fline(12, 360, "SHORTEN the antenna", &font_m, 0xFFE0, W);
+    } else if (ac_res.hint == AC_HINT_LENGTHEN) {
+        fline(12, 330, "Resonance above target:", &font_m, 0xFFE0, W);
+        fline(12, 360, "LENGTHEN the antenna", &font_m, 0xFFE0, W);
+    } else {
+        fline(12, 330, "Good match", &font_m, 0x07E0, W);
+        lcd_fill(12, 360, W - 12, font_m.h, C_BG);
+    }
+    fline(12, H - 18, "jog: move target   hold left: back", &font_s, C_DIM, W);
 }
 
 static void draw_tune(int full)
@@ -1787,11 +1797,11 @@ static void draw_tune(int full)
     p = put_s(s, "TUNE MODE"); if (cal_on && cal_valid()) put_s(p, "   [CAL]");
     fline(12, 8, s, &font_m, C_TEXT, W);
     p = put_s(s, "Freq "); put_freq(p, tune_freq);
-    fline(12, 34, s, &font_s, C_DIM, W);
-    if (had != have_data) { lcd_fill(0, 52, W, H - 74, C_BG); had = have_data; }
+    fline(12, 40, s, &font_m, C_DIM, W);
+    if (had != have_data) { lcd_fill(0, 76, W, H - 96, C_BG); had = have_data; }
     if (!have_data) {
-        fline(12, 120, "measuring...", &font_l, C_DIM, W);
-        fline(12, H - 20, "jog: move freq   hold left: back   tap: charts", &font_s, C_DIM, W);
+        fline(12, 150, "measuring...", &font_l, C_DIM, W);
+        fline(12, H - 18, "jog: move freq   hold left: back", &font_s, C_DIM, W);
         return;
     }
     cpx g = point_g(0, 0), z = g_to_z(g);
@@ -1800,18 +1810,20 @@ static void draw_tune(int full)
     int rating = ac_rating(swr);
     uint16_t rc = ac_rating_color(rating);
     p = put_s(s, "SWR "); if (swr >= 999) put_s(p, "---"); else put_fx(p, swr, 2);
-    fline(12, 58, s, &font_l, rc, 290);
-    for (int k = 0; k < 5; k++) lcd_fill(300 + k * 30, 64, 24, 24, k < rating ? rc : C_BTN);
+    fline(12, 92, s, &font_l, rc, W);
+    rating_row(136, rating, rc);
     p = put_s(s, "best "); if (tune_best >= 999) put_s(p, "---"); else put_fx(p, tune_best, 2);
-    fline(300, 96, s, &font_s, C_DIM, W);
-    p = put_s(s, "Z "); p = put_rx(p, z, 1); p = put_s(p, " " OHM "   |Z| "); p = put_fx(p, c_abs(z), 1); put_s(p, " " OHM);
-    fline(12, 118, s, &font_m, C_TEXT, W);
-    p = put_s(s, "RL "); p = put_fx(p, -c_db(g), 1); p = put_s(p, " dB   Z phase "); p = put_sfx(p, c_deg(z), 1); p = put_s(p, DEG "   Q "); put_fx(p, q, 2);
-    fline(12, 148, s, &font_s, C_DIM, W);
+    fline(12, 170, s, &font_s, C_DIM, W);
+    p = put_s(s, "Z "); p = put_rx(p, z, 1); put_s(p, " " OHM);
+    fline(12, 200, s, &font_m, C_TEXT, W);
+    p = put_s(s, "|Z| "); p = put_fx(p, c_abs(z), 1); p = put_s(p, " " OHM "    RL "); p = put_fx(p, -c_db(g), 1); put_s(p, " dB");
+    fline(12, 228, s, &font_s, C_DIM, W);
+    p = put_s(s, "Z phase "); p = put_sfx(p, c_deg(z), 1); p = put_s(p, DEG "    Q "); put_fx(p, q, 2);
+    fline(12, 252, s, &font_s, C_DIM, W);
     if (z.im >= 0) { p = put_s(s, "Reactance: series L "); put_eng(p, z.im / w, "H"); }
     else { p = put_s(s, "Reactance: series C "); put_eng(p, -1.0f / (w * z.im), "F"); }
-    fline(12, 170, s, &font_s, C_DIM, W);
-    fline(12, H - 20, "jog: move freq   hold left: back   tap: charts", &font_s, C_DIM, W);
+    fline(12, 276, s, &font_s, C_DIM, W);
+    fline(12, H - 18, "jog: move freq   hold left: back", &font_s, C_DIM, W);
 }
 
 static void draw_cable(int full)
@@ -1822,23 +1834,24 @@ static void draw_cable(int full)
     p = put_s(s, "CABLE CHECK   "); p = put_s(p, coax_types[cable_coax].name); p = put_s(p, "   VF "); put_fx(p, meas_vf, 2);
     fline(12, 8, s, &font_m, C_TEXT, W);
     if (!cal_on || !cal_valid())
-        fline(12, 34, "Uncalibrated - calibrate OPEN/SHORT/LOAD at the port first", &font_s, 0xFFE0, W);
-    else lcd_fill(12, 34, W - 12, font_s.h, C_BG);
+        fline(12, 40, "Uncalibrated: CALIBRATE first", &font_s, 0xFFE0, W);
+    else lcd_fill(12, 40, W - 12, font_s.h, C_BG);
     uint8_t v = !have_data ? 0 : cable_matched() ? 1 : 2;
-    if (view != v) { lcd_fill(0, 56, W, H - 78, C_BG); view = v; }
+    if (view != v) { lcd_fill(0, 64, W, H - 84, C_BG); view = v; }
     if (v == 0) {
-        fline(12, 120, "sweeping...", &font_l, C_DIM, W);
+        fline(12, 150, "sweeping...", &font_l, C_DIM, W);
     } else if (v == 1) {
-        fline(12, 66, "Matched load or no cable", &font_m, 0xFFE0, W);
-        fline(12, 98, "Connect a coax, far end OPEN or SHORTED", &font_s, C_DIM, W);
+        fline(12, 100, "Matched load or no cable", &font_m, 0xFFE0, W);
+        fline(12, 134, "Connect a coax, far end", &font_s, C_DIM, W);
+        fline(12, 156, "OPEN or SHORTED", &font_s, C_DIM, W);
     } else {
         int n = meas_lines(ln);
         for (int i = 0; i < 6; i++) {
-            if (i < n) fline(12, 58 + i * 24, ln[i], &font_s, i == 0 ? C_TEXT : C_DIM, W);
-            else lcd_fill(12, 58 + i * 24, W - 12, font_s.h, C_BG);
+            if (i < n) fline(12, 72 + i * 28, ln[i], &font_s, i == 0 ? C_TEXT : C_DIM, W);
+            else lcd_fill(12, 72 + i * 28, W - 12, font_s.h, C_BG);
         }
     }
-    fline(12, H - 20, "jog: coax type   hold left: back   tap: charts", &font_s, C_DIM, W);
+    fline(12, H - 18, "jog: coax type   hold left: back", &font_s, C_DIM, W);
 }
 
 static void draw_calwiz(int full)
@@ -1846,18 +1859,20 @@ static void draw_calwiz(int full)
     char s[64], *p;
     if (full) lcd_fill(0, 0, W, H, C_BG);
     ftext(12, 8, "CALIBRATION", &font_m, C_TEXT, C_BG, W);
-    fline(12, 34, "Reflection cal (OPEN/SHORT/LOAD) on the current sweep", &font_s, C_DIM, W);
+    fline(12, 40, "Reflection cal (O/S/L)", &font_s, C_DIM, W);
     if (calwiz_step < CW_DONE) {
-        p = put_s(s, "Step "); p = put_u(p, calwiz_step + 1, 1); put_s(p, " of 3: connect the");
-        fline(12, 64, s, &font_s, C_DIM, W);
-        fline(12, 90, calwiz_nm[calwiz_step], &font_l, 0xFFE0, W);
-        fline(12, 140, "to PORT 1, then hold jog RIGHT (or tap) to measure", &font_s, C_DIM, W);
+        p = put_s(s, "Step "); p = put_u(p, calwiz_step + 1, 1); put_s(p, " of 3: connect");
+        fline(12, 96, s, &font_m, C_DIM, W);
+        fline(12, 136, calwiz_nm[calwiz_step], &font_l, C_TEXT, W);
+        fline(12, 196, "to PORT 1, then measure", &font_m, C_DIM, W);
+        fline(12, 230, "(tap, or hold jog right)", &font_s, C_DIM, W);
     } else {
-        fline(12, 90, "Calibrated", &font_l, 0x07E0, W);
-        fline(12, 140, "S11 corrected on this sweep; recalibrate if you change the range", &font_s, C_DIM, W);
+        fline(12, 136, "Calibrated", &font_l, 0x07E0, W);
+        fline(12, 196, "S11 corrected for this sweep", &font_s, C_DIM, W);
+        lcd_fill(12, 230, W - 12, font_s.h, C_BG);
     }
-    fline(12, 178, calwiz_msg, &font_m, 0xF800, W);
-    fline(12, H - 20, "hold right: measure   hold left: cancel", &font_s, C_DIM, W);
+    fline(12, 300, calwiz_msg, &font_s, 0xF800, W);
+    fline(12, H - 18, "hold right: measure   hold left: cancel", &font_s, C_DIM, W);
 }
 
 static void draw_coaxz(int full)
@@ -1865,44 +1880,48 @@ static void draw_coaxz(int full)
     char s[48], *p;
     if (full) lcd_fill(0, 0, W, H, C_BG);
     ftext(12, 8, "COAX Z0", &font_m, C_TEXT, C_BG, W);
-    fline(12, 34, "Z0 = sqrt(Z open x Z short); no length or VF needed", &font_s, C_DIM, W);
+    fline(12, 40, "Z0 = sqrt(Zopen x Zshort)", &font_s, C_DIM, W);
     if (coaxz_step == CZ_OPEN) {
-        fline(12, 86, "Step 1: far end OPEN", &font_l, 0xFFE0, W);
-        fline(12, 150, "connect the coax, leave the far end open, then measure", &font_s, C_DIM, W);
+        fline(12, 120, "Step 1 of 2", &font_m, C_DIM, W);
+        fline(12, 160, "far end OPEN", &font_l, C_TEXT, W);
+        fline(12, 220, "then measure", &font_m, C_DIM, W);
     } else if (coaxz_step == CZ_SHORT) {
-        fline(12, 86, "Step 2: far end SHORT", &font_l, 0xFFE0, W);
-        fline(12, 150, "now short the far end, then measure", &font_s, C_DIM, W);
+        fline(12, 120, "Step 2 of 2", &font_m, C_DIM, W);
+        fline(12, 160, "far end SHORT", &font_l, C_TEXT, W);
+        fline(12, 220, "then measure", &font_m, C_DIM, W);
     } else {
+        fline(12, 120, "Result", &font_m, C_DIM, W);
         p = put_s(s, "Z0 "); p = put_fx(p, coaxz_z0, 1); put_s(p, " " OHM);
-        fline(12, 86, s, &font_l, 0x07E0, W);
-        fline(12, 150, "hold right to start over (OPEN), or tap for charts", &font_s, C_DIM, W);
+        fline(12, 160, s, &font_l, 0x07E0, W);
+        fline(12, 220, "hold right: start over", &font_s, C_DIM, W);
     }
-    fline(12, H - 20, "hold right: measure   hold left: back", &font_s, C_DIM, W);
+    fline(12, H - 18, "hold right: measure   hold left: back", &font_s, C_DIM, W);
 }
 
 static void draw_mband(int full)
 {
     char s[64], *p;
     if (full) lcd_fill(0, 0, W, H, C_BG);
-    p = put_s(s, "MULTI-BAND SCAN   "); p = put_s(p, mband_group_name[mband_group]);
-    if (mband_done < mband_n) { p = put_s(p, "   "); p = put_u(p, mband_done, 1); *p++ = '/'; put_u(p, mband_n, 1); }
+    p = put_s(s, "MULTI-BAND  "); p = put_s(p, mband_group_name[mband_group]);
+    if (mband_done < mband_n) { p = put_s(p, "  "); p = put_u(p, mband_done, 1); *p++ = '/'; put_u(p, mband_n, 1); }
     fline(12, 8, s, &font_m, C_TEXT, W);
-    for (int k = 0; k < mband_n && k < 11; k++) {
-        int y = 40 + k * 24;
+    for (int k = 0; k < mband_n && k < 12; k++) {
+        int y = 44 + k * 34;
         const ac_band_t *b = &ham_bands[mband_idx[k]];
         if (k < mband_done) {
             uint16_t rc = ac_rating_color(mband_r[k].rating);
-            p = put_s(s, b->name); while (p - s < 6) *p++ = ' ';
-            p = put_s(p, "SWR "); if (mband_r[k].swr >= 999) p = put_s(p, "---"); else p = put_fx(p, mband_r[k].swr, 2);
-            p = put_s(p, "  "); put_freq(p, mband_r[k].freq);
-            fline(12, y, s, &font_s, rc, 300);
-            for (int j = 0; j < 5; j++) lcd_fill(310 + j * 26, y + 1, 20, 14, j < mband_r[k].rating ? rc : C_BTN);
+            p = put_s(s, b->name); while (p - s < 5) *p++ = ' ';
+            if (mband_r[k].swr >= 999) p = put_s(p, "---"); else p = put_fx(p, mband_r[k].swr, 2);
+            p = put_s(p, "  "); p = put_fx(p, (float)mband_r[k].freq / 1e6f, 2); put_s(p, "M");
+            fline(12, y, s, &font_s, rc, 200);
+            for (int j = 0; j < 5; j++) lcd_fill(210 + j * 20, y + 2, 14, 12, j < mband_r[k].rating ? rc : C_BTN);
         } else {
-            p = put_s(s, b->name); put_s(p, "   ...");
-            fline(12, y, s, &font_s, C_DIM, W);
+            p = put_s(s, b->name); put_s(p, "  ...");
+            fline(12, y, s, &font_s, C_DIM, 200);
+            lcd_fill(210, y + 2, W - 210, 12, C_BG);
         }
     }
-    fline(12, H - 20, "jog: band group   hold left: back   tap: charts", &font_s, C_DIM, W);
+    fline(12, H - 18, "jog: band group   hold left: back", &font_s, C_DIM, W);
 }
 
 /* ---------- MEASURE modes ----------
@@ -2163,7 +2182,7 @@ static void ttest_show(void)
  * unit's TOUCH CAL of 2026-11-11; TOUCH CAL or `touch map` replaces it. */
 static float tm_ax = -0.131839f, tm_bx = 519.89f, tm_ay = 0.094118f, tm_by = -35.39f; static uint8_t tm_swap = 1;
 static uint8_t pen, tcal_step; static uint16_t tcal_raw[3][2];
-static const int16_t tcal_pt[3][2] = { { 40, 40 }, { 440, 40 }, { 40, 280 } };
+static const int16_t tcal_pt[3][2] = { { 30, 40 }, { 290, 40 }, { 30, 440 } };
 static int touch_raw(uint16_t *x, uint16_t *y)
 {
     uint32_t sx = 0, sy = 0; uint16_t lo = 4095, hi = 0;
@@ -3007,7 +3026,7 @@ void ui_command(int argc, char **argv)
         con_puts("ok\r\n");
     } else if (streq(a, "capture")) {
         if (!lcd_ready) { con_puts("error: the screen is off\r\n"); return; }
-        con_puts("capture 480 320\r\n");
+        con_puts("capture "); con_udec(W); con_putc(' '); con_udec(H); con_puts("\r\n");
         lcd_capture(1);
         ui_render_screen();
         lcd_capture(0);

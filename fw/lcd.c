@@ -52,7 +52,7 @@ uint8_t spi_xfer(uint8_t b)
 }
 
 /* ---------- panel ---------- */
-uint8_t lcd_ready, madctl = 0x28, inverted;   /* MV + BGR: landscape, red is red */
+uint8_t lcd_ready, madctl = 0x48, inverted;   /* MX + BGR: portrait 320x480, ports up (confirmed on the unit) */
 void lcd_cmd(uint8_t c, const uint8_t *d, int n)
 {
     spi_idle();

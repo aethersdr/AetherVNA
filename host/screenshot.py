@@ -40,9 +40,11 @@ def capture(port, timeout=60.0):
 
 
 def decode(text):
-    if "capture 480 320" not in text:
+    import re
+    m = re.search(r"capture (\d+) (\d+)", text)
+    if not m:
         sys.exit("unexpected reply: %r" % text[:200])
-    w, h = 480, 320
+    w, h = int(m.group(1)), int(m.group(2))
     img = [0] * (w * h)
     win, pos = None, 0
     for line in text.replace("\r", "").split("\n"):

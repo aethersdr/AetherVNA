@@ -114,6 +114,18 @@ own probe firmware, and the licensed parts of the open NanoVNA V2 firmware.
   in a small `mband_r[16]` array (no per-point storage). Bench-proven on the LiteVNA
   64: HF (11 bands) and VHF/UHF (3 bands) tables, SWR trending 1.28->1.01 on the
   ~50 ohm load. Note: 6m (hi 54 MHz) lands in the HF group by the hi<=55 rule.
+- **Stage 33 (Portrait UI), 2026-12-14:** the whole display is portrait 320x480,
+  ports up. `W`/`H` swapped in `lcd.h`; `madctl = 0x48` (MX+BGR) in `lcd.c`
+  (confirmed on the unit: 0x08 was mirrored, +MX fixed it). The main chart UI
+  re-bases from the geometry constants (`GX1=320`, `MX=224` -> a 96px right-column
+  menu, `DIV_PX=44`/`SR=130`). The 7 ANALYZER workflow screens were re-laid-out for
+  portrait in AetherVNA's chrome (white/green/gray, not DipStick yellow; big
+  instructional prompts white, amber only for warnings/ratings), via a
+  `rating_row()` helper. `host/screenshot.py` now reads the capture dimensions
+  from the reply. **Touch needs a one-time TOUCH CAL in portrait** (jog is
+  orientation-independent); `tcal_pt` moved to portrait corners. The panel
+  primitives only pass coordinates to the controller, so this was a geometry +
+  MADCTL change, not a driver rewrite.
 
 ## Hardware (public sources)
 
